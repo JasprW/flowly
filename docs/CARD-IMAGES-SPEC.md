@@ -57,7 +57,7 @@ CardImage = { id, name, mimeType, bytes, createdAt }
 
 - 编辑描述时（New task、Edit task；侧栏没有描述编辑器，不在侧栏添加），描述框接受粘贴和拖放图片，下方有 **Add images** 按钮（浏览器文件选择器），即复用 `ImageAttachments` / `client/web-images.ts`。
 - web 在上传前用 canvas 生成长边 ≤320px 的缩略图（WebP，不支持时 JPEG），随 `add` 一起发送；生成失败则不带缩略图。这扩大了 `client/web-images.ts` 的 web 例外（新增 canvas 使用），同样做功能检测、不渲染 HTML；AGENTS.md 的例外条目一并改写。
-- New task：图片挂在描述上，存到新卡。New task 现有的“首条消息图片”（agent instruction 框）合并进来：表单只保留描述下的一排图片，首个 session 通过 §5 拿到它们，不再另发首条消息图片。侧栏 New session 的首条消息图片不变。
+- New task：描述下的图片存到新卡，首个 session 通过 §5 拿到它们。Instruction 框另有首条消息图片（用户决定 2026-12-02，撤回 2026-11-13 的合并）：同 New session，最多 4 张，随首条消息发送（`agents.create({ images, clientMessageId })`），不存到卡片；不启动 agent 时不发送。侧栏 New session 的首条消息图片不变。
 - 手机：不显示 **Add images**；已有图片照常显示，可在大图里删除。
 - New task / New session 恢复的草稿图片（在 web 上添加后到手机打开）在手机上同样显示缩略图和移除按钮，不显示 **Add images** 与粘贴/拖放提示，手机不监听粘贴/拖放（FORM-DRAFTS-SPEC §2.1）。
 
