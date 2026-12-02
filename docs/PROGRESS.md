@@ -1560,3 +1560,9 @@ Phase 2 spec: [PHASE-02-SPEC.md](PHASE-02-SPEC.md). Three current-card tools; au
   - PR #132 合入后自动评审第 1 轮返工（major）：上一轮记为 minor 的项会跳过两处降级判断，返工轮仍能把未改文件里的另一条旧问题判成 major 退回。改为上一轮 minor（不通过或 needs_user）按上一轮通过处理：这一轮的 fail 必须引用本轮改过的文件，否则记 minor。新增单测：阻塞问题修好后，上一轮 minor 的项在未改文件里判 major 仍只记 minor、卡片通过；引用本轮改过的文件时退回（不改时失败）。
   - 未改（理由回复在 PR 线程里）：Rerun 前删除挂起与事务之间的竞争。窗口只有一次 git 调用的时间，后果是人再按一次 Rerun。
   - 检查：`npm run typecheck` 退出码 0；`npm test` 172 个文件通过、1 个跳过，测试 1615 通过、6 跳过。
+
+## 2026-12-02 侧栏切换模型
+
+- Paseo 0.16+ 宿主上，卡片侧栏 session composer 的 Model chip 通过 `useComposers({agentId})` + `PluginComposer.setModel` 在同一 provider 内切换模型（`docs/PASEO-0.16-SPEC.md` §3.4a）；CLI 没有模型参数，所以不走 `sessions.configure`。旧宿主、拿不到 composer、模型列表为空时保持只读与 Change in Paseo。features（Fast mode 等）仍只读。菜单浮层最高 360 px 可滚动。
+- 当前模型依次取 composer `agent.model`、`runtimeInfo.model`、保存的 `model`，都为空时取 provider 的默认模型（`currentModel`），再按 id、alias 匹配（`findModel`）；用默认模型的 session 也有打勾项，点当前模型只关菜单（自动审查返工 1）。桌面和手机都是浮层菜单（`inline={false}`）。没有新文案（复用 `Model: {modelLabel}`）、没有新 tip（与原生 composer 一致的补齐，不构成值得单独介绍的时刻）、没有新 telemetry 字段。
+- 检查与未运行项见 [verification](verification/sidebar-model-switch-2026-12-02/REPORT.md)。
