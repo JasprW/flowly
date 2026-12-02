@@ -62,6 +62,8 @@ export class BoardStore {
   private pending: BoardEvent[] = [];
   /** Cards whose running review the running transaction stopped; their work stops once it commits. */
   private stopped: string[] = [];
+  /** The board of the running transaction, so `applyEdit` cannot run outside one and lose its write. */
+  private activeBoard: Board | null = null;
   /** Untrimmed event log for insights (PROJECT-INSIGHTS-SPEC §2). */
   flow: FlowLog | null = null;
   /** Runs after each committed write (project folder snapshots, PROJECT-FOLDER-SPEC). */
@@ -109,7 +111,13 @@ export class BoardStore {
       this.stopped = [];
       const persistence = await this.persistence();
       const board = await persistence.load();
-      const result = await operation(board);
+      this.activeBoard = board;
+      let result: { value: T; changed: boolean };
+      try {
+        result = await operation(board);
+      } finally {
+        this.activeBoard = null;
+      }
       const events = this.pending;
       const stopped = this.stopped;
       this.pending = [];
@@ -172,53 +180,61 @@ export class BoardStore {
     return this.storage;
   }
   async editTask(input: TaskEdit): Promise<Task> {
-    return this.mutate((board) => {
-      const task = board.tasks.find((t) => t.id === input.id);
-      if (!task) throw new Error("Task not found.");
-      if (task.revision !== input.revision)
-        throw new Error(
-          "Revision conflict: this card changed. Reload before saving your draft.",
-        );
-      const previous = task.status;
-      if (input.status !== undefined && input.status !== task.status) {
-        const laneError = laneProblem(board.projects.find((p) => p.id === task.projectId), input.status);
-        if (laneError) throw new Error(laneError);
-      }
-      if ((input.tags === undefined) !== (input.tagsBase === undefined))
-        throw new Error("Tags and the tags the form started from must be sent together.");
-      const tagChange =
-        input.tags !== undefined
-          ? mergeTagEdit(task.tags || [], normalizeTags(input.tagsBase!), normalizeTags(input.tags), new Date().toISOString())
-          : undefined;
-      if (tagChange) setTags(task, tagChange.tags);
-      if (input.title !== undefined) task.title = input.title;
-      if (input.description !== undefined) task.description = input.description;
-      if (input.priority !== undefined) task.priority = input.priority;
-      if (input.type === null) delete task.type;
-      else if (input.type !== undefined) task.type = input.type;
-      if (input.status !== undefined) task.status = input.status;
-      if (input.archived !== undefined)
-        task.archivedAt = input.archived ? new Date().toISOString() : null;
-      task.revision++;
-      task.updatedAt = new Date().toISOString();
-      this.event(board, {
-        taskId: task.id,
-        actor: input.actor,
-        agentId: input.agentId,
-        action:
-          previous !== task.status
-            ? "status_changed"
-            : input.archived !== undefined
-              ? "archive_changed"
-              : "edited",
-        from: previous !== task.status ? previous : undefined,
-        to: previous !== task.status ? task.status : undefined,
-        note: input.note,
-      });
-      if (tagChange && (tagChange.added.length || tagChange.removed.length))
-        this.event(board, { taskId: task.id, actor: "human", action: "tags_changed", note: tagChangeNote(tagChange) });
-      return task;
+    return this.mutate((board) => this.applyEdit(board, input));
+  }
+  /**
+   * The edit itself, on a board the caller already holds in a transaction. The agent card edit runs it
+   * there, so a card's fields and its tags commit together or not at all. The caller must return
+   * `changed: true`, else the write is lost.
+   */
+  applyEdit(board: Board, input: TaskEdit): Task {
+    if (board !== this.activeBoard)
+      throw new Error("applyEdit must run on the board of the transaction that is running now.");
+    const task = board.tasks.find((t) => t.id === input.id);
+    if (!task) throw new Error("Task not found.");
+    if (task.revision !== input.revision)
+      throw new Error(
+        "Revision conflict: this card changed. Reload before saving your draft.",
+      );
+    const previous = task.status;
+    if (input.status !== undefined && input.status !== task.status) {
+      const laneError = laneProblem(board.projects.find((p) => p.id === task.projectId), input.status);
+      if (laneError) throw new Error(laneError);
+    }
+    if ((input.tags === undefined) !== (input.tagsBase === undefined))
+      throw new Error("Tags and the tags the form started from must be sent together.");
+    const tagChange =
+      input.tags !== undefined
+        ? mergeTagEdit(task.tags || [], normalizeTags(input.tagsBase!), normalizeTags(input.tags), new Date().toISOString())
+        : undefined;
+    if (tagChange) setTags(task, tagChange.tags);
+    if (input.title !== undefined) task.title = input.title;
+    if (input.description !== undefined) task.description = input.description;
+    if (input.priority !== undefined) task.priority = input.priority;
+    if (input.type === null) delete task.type;
+    else if (input.type !== undefined) task.type = input.type;
+    if (input.status !== undefined) task.status = input.status;
+    if (input.archived !== undefined)
+      task.archivedAt = input.archived ? new Date().toISOString() : null;
+    task.revision++;
+    task.updatedAt = new Date().toISOString();
+    this.event(board, {
+      taskId: task.id,
+      actor: input.actor,
+      agentId: input.agentId,
+      action:
+        previous !== task.status
+          ? "status_changed"
+          : input.archived !== undefined
+            ? "archive_changed"
+            : "edited",
+      from: previous !== task.status ? previous : undefined,
+      to: previous !== task.status ? task.status : undefined,
+      note: input.note,
     });
+    if (tagChange && (tagChange.added.length || tagChange.removed.length))
+      this.event(board, { taskId: task.id, actor: "human", action: "tags_changed", note: tagChangeNote(tagChange) });
+    return task;
   }
   /**
    * Single tag adds/removes from the drawer (CARD-TAGS-SPEC §3). Only the board revision

@@ -13,7 +13,7 @@ Input:
 - `expectedRevision`, `request`: copied from `flowly_get_task`, validated like every agent write (session, card,
   workspace, signature, issue time, both revisions).
 - `cardId`: the target card's full id.
-- `cardRevision`: the target's current revision.
+- `cardRevision`: the target's current revision, from `flowly_search`.
 - Optional `title`, `description` (replaces the whole text), `priority`, `type`, `status` (any lane of the project,
   Done and Cancelled included).
 - `addTags`, `removeTags` (default `[]`).
@@ -24,17 +24,22 @@ At least one field or tag change is required.
 ## 2. Behavior
 
 - The project is the session card's project, never an input. A target in another project returns `NOT_FOUND`.
+- The session card and its project must still be writable (`write`'s rules): an archived one returns `ARCHIVED`, a
+  card in Done or Cancelled `TASK_FINISHED`, a request issued more than 15 minutes ago `REQUEST_EXPIRED`.
 - The session's own card is refused with `INVALID_INPUT`; it keeps its own tools (`flowly_update_status`,
   `flowly_set_tags`, `flowly_set_type`).
-- An archived target or project is refused with `INVALID_INPUT`.
+- An archived target is refused with `INVALID_INPUT`; a status that is not enabled in the project returns
+  `STATUS_UNAVAILABLE`, like `flowly_update_status`.
 - A target whose revision differs from `cardRevision` returns `REVISION_CONFLICT`, so a human edit made in between
   is never overwritten.
-- Field changes go through the same store edit as the card form (`BoardStore.editTask`), with `actor: "agent"`, the
-  session's `agentId` and the note. The target's revision goes up by one; the session card's revision does not change.
-- Tags use `changeTags` with `actor: "agent"`: tags a human added cannot be removed (`INVALID_INPUT`), and the
-  per-card tag limit applies. A refused tag change is checked before any write, so the card stays untouched.
+- Field changes go through the same store edit as the card form (`BoardStore.applyEdit`, inside one
+  `store.transaction` with the tags), with `actor: "agent"`, the session's `agentId` and the note. The target's
+  revision goes up by one; the session card's revision does not change.
+- Tags use `changeTags` with `actor: "agent"`: tags a human added cannot be removed (`TAG_FORBIDDEN`), a malformed
+  tag is `TAG_INVALID`, and the per-card tag limit applies. A refused tag change is checked before any write, and
+  the fields and the tags of one call commit in a single store transaction, so a refusal leaves the card untouched.
 - A status change runs the same after-status work as a move on the board (restore on reopen, Done review, guardrail
-  finish, wrap-up).
+  finish, wrap-up), once the change has committed.
 - The result is `{card: {id, title, status, priority, type, tags, revision}}`. The call writes no receipt: a retry
   after an uncertain result re-reads the target revision first.
 

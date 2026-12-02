@@ -255,6 +255,7 @@ export const agentSearchResultSchema = z.object({
       type: z.string().optional(),
       tags: z.array(z.string()),
       archived: z.boolean(),
+      revision: z.number().int().positive(),
       updatedAt: z.string(),
       summary: z.string().optional(),
       hits: z.array(z.object({ source: z.string(), snippet: z.string() })),
