@@ -88,6 +88,18 @@
 - 手机端直接填入只使用 §3.3 的 composer API，不改变 timeline 的布局、建议当前性、隐藏、Copy 设置或 Move to Done 行为。
 - 验收：0.16 与 0.15 都保留 timeline 和原有 pill；输入框行内与溢出面板都没有新增阶段或 Next moves 控件；0.16 点击 timeline Next move 填入对应 session 并聚焦，已有文字空一行追加，不发送。
 
+### 3.4a 侧栏切换模型（2026-12-02，卡片「sidebar修改模型」）
+
+- **API**：§3.3 的 `PluginComposer.setModel(modelId)`。运行中的 agent 保留 provider（`setProvider` 会被拒绝），所以只能在同一 provider 内切换，与 Paseo 原生 composer 一致。CLI（0.18.2）的 `agent update` 没有模型参数，不能走 `sessions.configure`。
+- **探测**：A。侧栏 session composer 用 `useComposers({ agentId })`（hook 存在才调用；宿主不变，所以 hook 顺序稳定），取第一个 composer。
+- **行为**：卡片侧栏 Model chip 的菜单（桌面和手机都是 chip 上方的浮层，`session-preview.tsx` 固定传 `inline={false}`；最高 360，超出可滚动）：
+  - 当前模型：依次取 composer 的 `agent.model`、agent 的 `runtimeInfo.model`、agent 保存的 `model` 中第一个非空值，按 id、再按 alias 对到模型列表；三者都为空时取列表里 `isDefault` 的模型。chip 文字、打勾和“点的是不是当前模型”都用它，所以用 provider 默认模型的 session 也有打勾项，点它不会写入显式模型。
+  - 能拿到 composer、session 未归档、模型列表读到时：列出该 session provider 的模型（`providers.listModels(provider, { cwd })`，`isSelectable !== false`），当前模型打勾。点其他模型调用 `setModel`，成功后 toast `Model: {label}` 并重读 session；被拒绝时 toast 宿主给出的错误，不做其他改动。点当前模型只关菜单。
+  - provider 的 features（如 Fast mode）仍只读列在模型下方；有 features 且能打开原生 session 时保留 `Change in Paseo`。
+  - 旧宿主（无 `useComposers`）、拿不到该 agent 的 composer、或模型列表读取失败/为空：维持原来的只读展示与 `Plugins cannot switch the model or features like Fast mode yet.` + `Change in Paseo`。
+- **约束**：不切 provider；不自动发送消息；思考强度随模型变化由宿主处理，侧栏按新模型的 `thinkingOptions` 重新显示。
+- **验收**：0.16+ 宿主上侧栏切换模型后 `paseo agent inspect` 显示新模型、chip 文字更新；被拒绝时界面不变并提示错误；归档 session 的 chip 不可点；0.15 宿主行为不变。
+
 ### 3.5 插件订阅（push）
 
 - **API**：shared `defineSubscription({ name, input, event })`；server `handle(contract, (input, { push, signal }) => …)`；client `subscribe(contract, input, onEvent, options)` 与 `useSubscription(contract, input, onEvent)`，状态为 `connecting` / `live` / `closed` / `error`。

@@ -1,13 +1,14 @@
-import type { ReactNode } from "react";
-import { Animated, Pressable, View } from "react-native";
+import { useMemo, useState, type ReactNode } from "react";
+import { Animated, Pressable, ScrollView, View } from "react-native";
 import { Icon, useToast } from "@getpaseo/plugin/client/react-native";
-import { usePaseo, useRpc } from "@getpaseo/plugin/client";
+import { useComposers, usePaseo, useRpc, type PluginComposer } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 import type { PaseoAgent } from "@getpaseo/client";
 import * as rpc from "../shared/rpc";
 import { Label, font, message, noFocusRing, radius, space, tint, touch, useTheme } from "./ui";
 import { useMotionPresence, lerp } from "./motion";
 import { t } from "../shared/i18n";
+import { currentModel, modelOptions } from "./options";
 
 type Feature = NonNullable<PaseoAgent["features"]>[number];
 /** Composer popups; "subagents" is the Subagents chip (SUBAGENTS-SPEC). */
@@ -21,8 +22,20 @@ const featureValue = (f: Feature) =>
     : f.options.find((o) => o.id === f.value)?.label || f.value || t("Default");
 
 /**
+ * The Paseo composer of `agentId` (PASEO-0.16-SPEC §3.4a), or null on a host without composer access (0.15) or for an
+ * unknown agent. An empty id subscribes to nothing. The host does not change at run time, so calling the hook only when
+ * it exists keeps the hook order stable.
+ */
+function useAgentComposer(agentId: string): PluginComposer | null {
+  const selector = useMemo(() => ({ agentId }), [agentId]);
+  if (typeof useComposers !== "function") return null;
+  return useComposers(selector)[0] ?? null;
+}
+
+/**
  * Session configuration for the composer chips. Reasoning / permissions / stop
- * go through the plugin daemon (official CLI); model and provider features are
+ * go through the plugin daemon (official CLI). The model switches through the
+ * Paseo 0.16 composer API (same provider only); provider features stay
  * read-only because the plugin SDK has no API to change them.
  */
 export function useSessionConfig(taskId: string, agent: PaseoAgent | undefined, enabled: boolean, onChanged: () => void) {
@@ -39,7 +52,26 @@ export function useSessionConfig(taskId: string, agent: PaseoAgent | undefined, 
     enabled: enabled && !!agent,
     staleTime: 60000,
   });
-  const model = models.data?.models?.find((m) => m.id === agent?.model);
+  const composer = useAgentComposer(enabled && agent && !agent.archivedAt ? agent.id : "");
+  const current = currentModel(models.data?.models, [composer?.agent.model, agent?.runtimeInfo?.model, agent?.model]);
+  const model = current.model;
+  const [switching, setSwitching] = useState(false);
+  const choices = modelOptions(models.data?.models || []);
+  async function switchModel(id: string, label: string) {
+    if (!composer || switching) return false;
+    setSwitching(true);
+    try {
+      await composer.setModel(id);
+      toast.show(t("Model: {modelLabel}", { modelLabel: label }), { variant: "success" });
+      onChanged();
+      return true;
+    } catch (e) {
+      toast.error(message(e));
+      return false;
+    } finally {
+      setSwitching(false);
+    }
+  }
   const thinking = model?.thinkingOptions || [];
   const currentThinking = agent?.thinkingOptionId || model?.defaultThinkingOptionId || "";
   async function apply(change: { thinkingOptionId?: string; modeId?: string; stop?: boolean; title?: string }, done: string) {
@@ -55,7 +87,12 @@ export function useSessionConfig(taskId: string, agent: PaseoAgent | undefined, 
     }
   }
   return {
-    modelLabel: model?.label || agent?.model || t("Default model"),
+    modelLabel: model?.label || current.id || t("Default model"),
+    /** The provider's models when this host can switch them (empty: read-only). */
+    models: composer && !agent?.archivedAt ? choices : [],
+    currentModel: current.id,
+    switching,
+    switchModel,
     features: agent?.features || [],
     thinking,
     currentThinking,
@@ -141,6 +178,7 @@ export function ChipMenu({ open, items, inline, footer }: { open: boolean; items
         },
       ]}
     >
+      <ScrollView style={{ maxHeight: inline ? undefined : 360 }} nestedScrollEnabled keyboardShouldPersistTaps="handled">
       {items.map((item) => (
         <Pressable
           key={item.id}
@@ -175,6 +213,7 @@ export function ChipMenu({ open, items, inline, footer }: { open: boolean; items
           {item.selected && <Icon name="Check" size={14} color={colors.accent} />}
         </Pressable>
       ))}
+      </ScrollView>
       {footer}
     </Animated.View>
   );
@@ -199,18 +238,33 @@ export function ComposerChips({
   const { colors } = useTheme();
   const toggle = (id: ChipMenuId) => setMenu(menu === id ? null : id);
   const fast = config.features.filter((f) => f.type === "toggle" && f.value);
+  const switchable = config.models.length > 0;
   const menuFor = (id: ChipMenuId) =>
     id === "model" ? (
       <ChipMenu
         open={menu === "model"}
         inline={inline}
         items={[
-          { id: "current", label: config.modelLabel, detail: t("Current model"), selected: true },
+          ...(switchable
+            ? config.models.map((m) => ({
+                id: `model:${m.value}`,
+                label: m.label,
+                detail: m.detail,
+                badge: m.badge,
+                selected: m.value === config.currentModel,
+                disabled: config.switching,
+                onPress: () => {
+                  setMenu(null);
+                  if (m.value !== config.currentModel) void config.switchModel(m.value, m.label);
+                },
+              }))
+            : [{ id: "current", label: config.modelLabel, detail: t("Current model"), selected: true }]),
           ...config.features.map((f) => ({ id: f.id, label: f.label, detail: featureValue(f) })),
         ]}
         footer={
+          switchable && (!config.features.length || !onOpenInPaseo) ? undefined : (
           <View style={{ padding: space[2], gap: space[1.5], borderTopWidth: 1, borderColor: colors.border, marginTop: 4 }}>
-            <Label muted size={font.xs}>{t("Plugins cannot switch the model or features like Fast mode yet.")}</Label>
+            {!switchable && <Label muted size={font.xs}>{t("Plugins cannot switch the model or features like Fast mode yet.")}</Label>}
             {onOpenInPaseo && (
               <Pressable accessibilityRole="button" onPress={onOpenInPaseo} style={{ ...noFocusRing, flexDirection: "row", alignItems: "center", gap: 4 }}>
                 <Icon name="ArrowUpRight" size={13} color={colors.accent} />
@@ -218,6 +272,7 @@ export function ComposerChips({
               </Pressable>
             )}
           </View>
+          )
         }
       />
     ) : id === "thinking" ? (

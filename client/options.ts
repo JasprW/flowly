@@ -37,6 +37,29 @@ export function modelOptions(
     });
 }
 
+/** The catalog entry a session's model id names, by id or alias (a session may store an alias such as "default"). */
+export function findModel<M extends { id: string; aliases?: readonly string[] }>(models: readonly M[] | undefined, id: string | null | undefined): M | undefined {
+  if (!id || !models) return undefined;
+  return models.find((m) => m.id === id) ?? models.find((m) => m.aliases?.includes(id));
+}
+
+/**
+ * The model a session actually runs (PASEO-0.16-SPEC §3.4a): the first non-empty id of `ids` (composer, runtime,
+ * stored config, in that order), resolved through the catalog; with no id at all, the provider's default model.
+ */
+export function currentModel<M extends { id: string; aliases?: readonly string[]; isDefault?: boolean }>(
+  models: readonly M[] | undefined,
+  ids: readonly (string | null | undefined)[],
+): { id: string; model: M | undefined } {
+  const id = ids.find((v): v is string => !!v);
+  if (id) {
+    const model = findModel(models, id);
+    return { id: model?.id || id, model };
+  }
+  const fallback = models?.find((m) => m.isDefault);
+  return { id: fallback?.id || "", model: fallback };
+}
+
 /** Provider rows: available providers only, labelled from the snapshot when present. */
 export function providerOptions(
   available: readonly { provider: string; available: boolean }[],
