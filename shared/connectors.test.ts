@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import {
   classifyQuery,
   externalTarget,
+  externalTargets,
   faceKey,
   githubFromUrl,
   gitlabFromUrl,
@@ -311,5 +312,12 @@ describe("Notion pages and links", () => {
     expect(itemLabel("notion", "page")).toBe("Notion page");
     expect(externalTarget(compact, [nt])).toMatchObject({ connectionId: "nt", itemType: "page", key: dashed });
     expect(externalTarget(`https://app.notion.com/Plan-${compact}`, [nt])).toMatchObject({ connectionId: "nt", itemType: "page", key: dashed });
+
+    const nt2 = { id: "nt2", provider: "notion" as const, baseUrl: "https://www.notion.so" };
+    expect(externalTargets(`https://www.notion.so/Plan-${compact}`, [nt, nt2])).toEqual([
+      { connectionId: "nt", itemType: "page", key: dashed },
+      { connectionId: "nt2", itemType: "page", key: dashed },
+    ]);
+    expect(externalTargets(compact, [nt, nt2])).toEqual([]);
   });
 });

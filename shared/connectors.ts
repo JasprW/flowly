@@ -549,21 +549,31 @@ export function itemUrl(connection: Pick<Connection, "provider" | "baseUrl">, it
 }
 
 /**
- * The connection and item a link or bare key refers to. A link picks its own
- * connection; a bare key needs exactly one connection whose syntax accepts it.
+ * All matching connections for a link or bare key, in priority order. A link
+ * returns every connection whose URL pattern matches it (e.g. multiple Notion
+ * integrations on notion.so); a bare key needs exactly one accepting connection.
  */
-export function externalTarget(value: string, connections: readonly Pick<Connection, "id" | "provider" | "baseUrl">[]) {
+export function externalTargets(value: string, connections: readonly Pick<Connection, "id" | "provider" | "baseUrl">[]) {
   const trimmed = value.trim();
-  for (const c of connections) {
+  const urlMatches = connections.flatMap((c) => {
     const found = recognizeUrl(trimmed, c);
-    if (found) return { connectionId: c.id, ...found };
-  }
-  if (/^[a-z]+:\/\//i.test(trimmed)) return null;
+    return found ? [{ connectionId: c.id, ...found }] : [];
+  });
+  if (urlMatches.length) return urlMatches;
+  if (/^[a-z]+:\/\//i.test(trimmed)) return [];
   const matches = connections.flatMap((c) => {
     const found = parseKey(trimmed, c.provider);
     return found ? [{ connectionId: c.id, ...found }] : [];
   });
-  return matches.length === 1 ? matches[0]! : null;
+  return matches.length === 1 ? matches : [];
+}
+
+/**
+ * The connection and item a link or bare key refers to. A link picks its own
+ * connection; a bare key needs exactly one connection whose syntax accepts it.
+ */
+export function externalTarget(value: string, connections: readonly Pick<Connection, "id" | "provider" | "baseUrl">[]) {
+  return externalTargets(value, connections)[0] ?? null;
 }
 
 /** What a picker search box holds (EXTERNAL-TRACKER-SPEC §5.2, CONNECTORS-SPEC §5–§7). */

@@ -222,16 +222,21 @@ function findProperty(page: NotionPage, predicate: (name: string, prop: NotionPr
   return Object.entries(page.properties || {}).find(([name, prop]) => prop && predicate(name, prop));
 }
 
-export function notionSummary(connection: Pick<StoredConnection, "id" | "baseUrl">, page: NotionPage, container = ""): ExternalSummary {
-  const id = notionPageId(page.id) || page.id || "";
-  const statusProp =
+function summaryProperties(page: NotionPage) {
+  const status =
     findProperty(page, (_, p) => p.type === "status") ||
     findProperty(page, (name, p) => p.type === "select" && /^status$/i.test(name.trim()));
-  const status = statusProp ? propertyValue(statusProp[1]) : "";
-  const priorityProp = findProperty(page, (name, p) => (p.type === "select" || p.type === "status") && /^priority$/i.test(name.trim()));
-  const assigneeProp =
+  const priority = findProperty(page, (name, p) => (p.type === "select" || p.type === "status") && /^priority$/i.test(name.trim()));
+  const assignee =
     findProperty(page, (name, p) => p.type === "people" && /(assignee|owner|负责人)/i.test(name)) ||
     findProperty(page, (_, p) => p.type === "people");
+  return { status, priority, assignee };
+}
+
+export function notionSummary(connection: Pick<StoredConnection, "id" | "baseUrl">, page: NotionPage, container = ""): ExternalSummary {
+  const id = notionPageId(page.id) || page.id || "";
+  const { status: statusProp, priority: priorityProp, assignee: assigneeProp } = summaryProperties(page);
+  const status = statusProp ? propertyValue(statusProp[1]) : "";
   return {
     connectionId: connection.id,
     itemType: "page",
@@ -270,8 +275,10 @@ async function fetchBlocks(client: ReadOnlyHttp, blockId: string, depth: number,
   const blocks: NotionBlock[] = [];
   let cursor: string | undefined;
   let pages = 0;
+  let hasMore = false;
   while (pages < MAX_BLOCK_PAGES && budget.count < MAX_BLOCKS) {
     pages += 1;
+    hasMore = false;
     const { data } = await client.get<Paged<NotionBlock>>(`/v1/blocks/${blockId}/children`, {
       page_size: 100,
       ...(cursor ? { start_cursor: cursor } : {}),
@@ -286,20 +293,25 @@ async function fetchBlocks(client: ReadOnlyHttp, blockId: string, depth: number,
       blocks.push(block);
     }
     if (!data.has_more || !data.next_cursor) break;
+    hasMore = true;
     cursor = data.next_cursor;
   }
-  if (cursor && pages >= MAX_BLOCK_PAGES) budget.truncated = true;
-  if (depth < MAX_BLOCK_DEPTH && budget.count < MAX_BLOCKS) {
-    const parents = blocks.filter((b) => b.has_children && b.id && b.type !== "child_page" && b.type !== "child_database");
-    await mapLimit(parents, 3, async (parent) => {
-      if (budget.count >= MAX_BLOCKS) {
-        budget.truncated = true;
-        return;
-      }
-      const childId = notionPageId(parent.id);
-      if (!childId) return;
-      parent.children = await fetchBlocks(client, childId, depth + 1, budget);
-    });
+  if (hasMore) budget.truncated = true;
+  const parents = blocks.filter((b) => b.has_children && b.id && b.type !== "child_page" && b.type !== "child_database");
+  if (parents.length) {
+    if (depth >= MAX_BLOCK_DEPTH || budget.count >= MAX_BLOCKS) {
+      budget.truncated = true;
+    } else {
+      await mapLimit(parents, 3, async (parent) => {
+        if (budget.count >= MAX_BLOCKS) {
+          budget.truncated = true;
+          return;
+        }
+        const childId = notionPageId(parent.id);
+        if (!childId) return;
+        parent.children = await fetchBlocks(client, childId, depth + 1, budget);
+      });
+    }
   }
   return blocks;
 }
@@ -345,7 +357,20 @@ function tableToMarkdown(rows: readonly NotionBlock[]): string[] {
   return [header, sep, ...body];
 }
 
-function renderBlocks(blocks: readonly NotionBlock[], indent = ""): string[] {
+/** Strips temporary query signatures/hashes from Notion-hosted S3 attachment URLs for stable fingerprinting. */
+function stableHostedUrl(url: string): string {
+  if (!url) return "";
+  try {
+    const parsed = new URL(url);
+    parsed.search = "";
+    parsed.hash = "";
+    return parsed.toString();
+  } catch {
+    return url.split(/[?#]/)[0] || "";
+  }
+}
+
+function renderBlocks(blocks: readonly NotionBlock[], indent = "", stableUrls = false): string[] {
   const lines: string[] = [];
   let numbered = 0;
   for (const block of blocks) {
@@ -366,32 +391,32 @@ function renderBlocks(blocks: readonly NotionBlock[], indent = ""): string[] {
     const children = block.children || [];
     if (type === "paragraph") {
       if (text) lines.push(`${indent}${text}`);
-      if (children.length) lines.push(...renderBlocks(children, `${indent}  `));
+      if (children.length) lines.push(...renderBlocks(children, `${indent}  `, stableUrls));
     } else if (type === "heading_1") {
       if (text) lines.push(`${indent}## ${text}`);
-      if (children.length) lines.push(...renderBlocks(children, indent));
+      if (children.length) lines.push(...renderBlocks(children, indent, stableUrls));
     } else if (type === "heading_2") {
       if (text) lines.push(`${indent}### ${text}`);
-      if (children.length) lines.push(...renderBlocks(children, indent));
+      if (children.length) lines.push(...renderBlocks(children, indent, stableUrls));
     } else if (type === "heading_3") {
       if (text) lines.push(`${indent}#### ${text}`);
-      if (children.length) lines.push(...renderBlocks(children, indent));
+      if (children.length) lines.push(...renderBlocks(children, indent, stableUrls));
     } else if (type === "bulleted_list_item") {
       lines.push(`${indent}- ${text}`);
-      if (children.length) lines.push(...renderBlocks(children, `${indent}  `));
+      if (children.length) lines.push(...renderBlocks(children, `${indent}  `, stableUrls));
     } else if (type === "numbered_list_item") {
       numbered += 1;
       lines.push(`${indent}${numbered}. ${text}`);
-      if (children.length) lines.push(...renderBlocks(children, `${indent}  `));
+      if (children.length) lines.push(...renderBlocks(children, `${indent}  `, stableUrls));
     } else if (type === "to_do") {
       lines.push(`${indent}- [${payload.checked ? "x" : " "}] ${text}`);
-      if (children.length) lines.push(...renderBlocks(children, `${indent}  `));
+      if (children.length) lines.push(...renderBlocks(children, `${indent}  `, stableUrls));
     } else if (type === "quote" || type === "callout") {
       if (text) lines.push(...text.split("\n").map((l) => `${indent}> ${l}`));
-      if (children.length) lines.push(...renderBlocks(children, `${indent}> `));
+      if (children.length) lines.push(...renderBlocks(children, `${indent}> `, stableUrls));
     } else if (type === "toggle") {
       if (text) lines.push(`${indent}- **${text}**`);
-      if (children.length) lines.push(...renderBlocks(children, `${indent}  `));
+      if (children.length) lines.push(...renderBlocks(children, `${indent}  `, stableUrls));
     } else if (type === "code") {
       const lang = payload.language && payload.language !== "plain text" ? payload.language : "";
       const code = plainText(payload.rich_text);
@@ -406,16 +431,17 @@ function renderBlocks(blocks: readonly NotionBlock[], indent = ""): string[] {
       const caption = richTextToMarkdown(payload.caption).trim();
       const target = payload.url || "";
       if (target) lines.push(`${indent}${caption ? `[${caption}](${target})` : target}`);
-    } else if (type === "image" || type === "file" || type === "pdf" || type === "video") {
+    } else if (type === "image" || type === "file" || type === "pdf" || type === "video" || type === "audio") {
       const caption = richTextToMarkdown(payload.caption).trim();
-      const target = payload.external?.url || payload.file?.url || "";
+      const hosted = payload.file?.url || "";
+      const target = payload.external?.url || (stableUrls ? stableHostedUrl(hosted) : hosted);
       if (target || caption) lines.push(`${indent}[${caption || type}](${target})`);
     } else if (type === "child_page") {
       if (payload.title) lines.push(`${indent}- Subpage: ${payload.title}`);
     } else if (type === "child_database") {
       if (payload.title) lines.push(`${indent}- Database: ${payload.title}`);
     } else if (children.length) {
-      lines.push(...renderBlocks(children, indent));
+      lines.push(...renderBlocks(children, indent, stableUrls));
     } else if (text) {
       lines.push(`${indent}${text}`);
     }
@@ -486,10 +512,13 @@ async function searchPages(connection: StoredConnection, fetchImpl: Fetch, query
 }
 
 function contentProperties(page: NotionPage): [string, string][] {
+  const { status, priority, assignee } = summaryProperties(page);
+  const skip = new Set([status?.[0], priority?.[0], assignee?.[0]].filter((name): name is string => !!name));
   const entries: [string, string][] = [];
   for (const [name, prop] of Object.entries(page.properties || {})) {
-    if (!prop || prop.type === "title" || prop.type === "status" || prop.type === "people") continue;
-    if (/^(status|priority|assignee|owner)$/i.test(name.trim())) continue;
+    if (!prop || prop.type === "title" || prop.type === "status") continue;
+    if (skip.has(name)) continue;
+    if (/^(status|priority)$/i.test(name.trim())) continue;
     const value = propertyValue(prop);
     if (value) entries.push([name, value]);
   }
@@ -545,7 +574,7 @@ export const notionAdapter: ConnectorAdapter = {
     const { page, blocks, comments } = full as Full;
     const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 16);
     const discussion = comments.map((c) => `${c.id || ""}:${c.created_time || ""}:${plainText(c.rich_text)}`);
-    const body = renderBlocks(blocks).join("\n");
+    const body = renderBlocks(blocks, "", true).join("\n");
     const props = contentProperties(page);
     return withDiscussion(hash([pageTitle(page), props, body, discussion]), hash(discussion));
   },
@@ -571,6 +600,7 @@ export const notionAdapter: ConnectorAdapter = {
         sections.push("", `### ${author} · ${c.created_time || ""}`, "", richTextToMarkdown(c.rich_text).trim());
       }
     }
-    return cut(sections.join("\n"), summary.url, limit);
+    const result = cut(sections.join("\n"), summary.url, limit);
+    return { markdown: result.markdown, truncated: result.truncated || truncatedBlocks };
   },
 };

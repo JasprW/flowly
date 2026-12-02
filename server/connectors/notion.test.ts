@@ -24,6 +24,7 @@ type FakePage = {
   status?: string;
   priority?: string;
   assignee?: string;
+  reviewers?: string[];
   summaryText?: string;
   updated?: string;
   archived?: boolean;
@@ -66,6 +67,7 @@ function notion(pages: FakePage[], comments: Record<string, FakeComment[]> = {},
       ...(p.status !== undefined ? { Status: { id: "st", type: "status", status: { name: p.status } } } : {}),
       ...(p.priority !== undefined ? { Priority: { id: "pr", type: "select", select: { name: p.priority } } } : {}),
       ...(p.assignee !== undefined ? { Assignee: { id: "as", type: "people", people: [{ name: p.assignee }] } } : {}),
+      ...(p.reviewers !== undefined ? { Reviewers: { id: "rv", type: "people", people: p.reviewers.map((name) => ({ name })) } } : {}),
       ...(p.summaryText !== undefined ? { Notes: { id: "nt", type: "rich_text", rich_text: rt(p.summaryText) } } : {}),
     },
   });
@@ -355,5 +357,172 @@ describe("Notion (CONNECTORS-SPEC §16)", () => {
       await x.store.close();
       await rm(x.root, { recursive: true, force: true });
     }
+  });
+
+  test("pasted page links fall back across matching Notion integrations after page-level access failure", async () => {
+    const pages: FakePage[] = [{ id: PAGE_1, title: "Shared With Second", blocks: [{ id: "b1", type: "paragraph", paragraph: { rich_text: rt("From integration two.") } }] }];
+    const byToken = (auth: string | undefined) => {
+      if (auth === "Bearer ntn_one") return notion(pages, {}, { pageStatus: { [PAGE_1]: 403 } });
+      if (auth === "Bearer ntn_two") return notion(pages);
+      return notion([], {}, { authStatus: 401 });
+    };
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const headers = new Headers(init?.headers);
+      return byToken(headers.get("Authorization") ?? undefined).fetchImpl(input, init);
+    };
+    const x = await agentFixture();
+    try {
+      const service = await env.service(fetchImpl);
+      const first = await service.save({ provider: "notion", name: "First", baseUrl: base, secret: "ntn_one" });
+      const second = await service.save({ provider: "notion", name: "Second", baseUrl: base, secret: "ntn_two" });
+      const link = `https://www.notion.so/Shared-With-Second-${PAGE_1.replace(/-/g, "")}`;
+
+      const found = await service.recognize(link);
+      expect(found).toMatchObject({
+        external: { connectionId: second.id, provider: "notion", itemType: "page", key: PAGE_1 },
+        title: "Shared With Second",
+      });
+
+      const artifacts = new ArtifactService(x.store, service);
+      const linked = await artifacts.create({ taskId: "t", role: "input", target: link }, x.paseo);
+      expect(linked.external?.connectionId).toBe(second.id);
+      x.service.connectors = service;
+      expect(await x.service.readExternal(x.identity, { artifactId: linked.id })).toMatchObject({
+        markdown: expect.stringContaining("From integration two."),
+      });
+
+      // Neither integration has access: fails with EXTERNAL_NOT_FOUND without bricking either connection.
+      await expect(service.recognize(`https://www.notion.so/${PAGE_2.replace(/-/g, "")}`)).rejects.toMatchObject({ code: "EXTERNAL_NOT_FOUND" });
+      const list = await service.list();
+      expect(list.find((c) => c.id === first.id)?.authFailed).toBe(false);
+      expect(list.find((c) => c.id === second.id)?.authFailed).toBe(false);
+    } finally {
+      await x.store.close();
+      await rm(x.root, { recursive: true, force: true });
+    }
+  });
+
+  test("hosted attachment URL renewals keep fingerprint stable while preview shows fresh URL", async () => {
+    const baseAttachment = "https://prod-files-secure.s3.us-west-2.amazonaws.com/ws-1/file-1/spec.pdf";
+    const pages: FakePage[] = [
+      {
+        id: PAGE_1,
+        title: "Attachment Doc",
+        blocks: [
+          {
+            id: "b1",
+            type: "file",
+            file: {
+              caption: rt("Spec PDF"),
+              file: { url: `${baseAttachment}?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date=20261202T000000Z&X-Amz-Signature=sig1` },
+            },
+          },
+          {
+            id: "b2",
+            type: "image",
+            image: {
+              caption: rt("Diagram"),
+              external: { url: "https://cdn.example.com/diagram.png?v=1" },
+            },
+          },
+        ],
+      },
+    ];
+    const x = await connected(pages);
+    const ref = refOf(x.connection.id, PAGE_1);
+    const first = await x.service.detail(ref);
+    expect(first.markdown).toContain("X-Amz-Signature=sig1");
+
+    // Renew only the hosted attachment's temporary signature: fingerprint stays identical, preview uses the fresh URL.
+    pages[0]!.blocks![0] = {
+      id: "b1",
+      type: "file",
+      file: {
+        caption: rt("Spec PDF"),
+        file: { url: `${baseAttachment}?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date=20261202T010000Z&X-Amz-Signature=sig2` },
+      },
+    };
+    const renewed = await x.service.detail(ref, true);
+    expect(renewed.fingerprint).toBe(first.fingerprint);
+    expect(fingerprintChanged("input", first.fingerprint, renewed.fingerprint)).toBe(false);
+    expect(renewed.markdown).toContain("X-Amz-Signature=sig2");
+    expect(renewed.markdown).not.toContain("X-Amz-Signature=sig1");
+
+    // Replacing the hosted file path or changing an external URL query changes the fingerprint.
+    pages[0]!.blocks![1] = {
+      id: "b2",
+      type: "image",
+      image: {
+        caption: rt("Diagram"),
+        external: { url: "https://cdn.example.com/diagram.png?v=2" },
+      },
+    };
+    const externalChanged = await x.service.detail(ref, true);
+    expect(externalChanged.fingerprint).not.toBe(first.fingerprint);
+  });
+
+  test("reports truncation in both markdown and response when block limit leaves unread content", async () => {
+    const makeBlocks = (count: number): NotionBlock[] =>
+      Array.from({ length: count }, (_, i) => ({
+        id: `b-${i + 1}`,
+        type: "paragraph",
+        paragraph: { rich_text: rt(`Block ${i + 1}`) },
+      }));
+    const pages: FakePage[] = [
+      { id: PAGE_1, title: "Long Spec", blocks: makeBlocks(250) },
+      { id: PAGE_2, title: "Exact 200", blocks: makeBlocks(200) },
+      {
+        id: PAGE_3,
+        title: "200 With Unread Children",
+        blocks: [...makeBlocks(199), { id: "b-200", type: "toggle", has_children: true, toggle: { rich_text: rt("More inside") } }],
+        childBlocks: { "b-200": [{ id: "c-1", type: "paragraph", paragraph: { rich_text: rt("Hidden child") } }] },
+      },
+    ];
+    const x = await connected(pages, {}, { blockPageSize: 100 });
+
+    const overLimit = await x.service.detail(refOf(x.connection.id, PAGE_1));
+    expect(overLimit.truncated).toBe(true);
+    expect(overLimit.markdown).toContain("Block 200");
+    expect(overLimit.markdown).not.toContain("Block 201");
+    expect(overLimit.markdown).toContain("…(more blocks on Notion; read the rest at ");
+
+    const exact = await x.service.detail(refOf(x.connection.id, PAGE_2));
+    expect(exact.truncated).toBe(false);
+    expect(exact.markdown).toContain("Block 200");
+    expect(exact.markdown).not.toContain("…(more blocks on Notion");
+
+    const unreadChild = await x.service.detail(refOf(x.connection.id, PAGE_3));
+    expect(unreadChild.truncated).toBe(true);
+    expect(unreadChild.markdown).toContain("…(more blocks on Notion; read the rest at ");
+  });
+
+  test("preserves people properties other than the assignee in preview and fingerprint", async () => {
+    const pages: FakePage[] = [
+      {
+        id: PAGE_1,
+        title: "Review Doc",
+        assignee: "Ada",
+        reviewers: ["Grace", "Lin"],
+        blocks: [{ id: "b1", type: "paragraph", paragraph: { rich_text: rt("Spec body.") } }],
+      },
+    ];
+    const x = await connected(pages);
+    const ref = refOf(x.connection.id, PAGE_1);
+    const first = await x.service.detail(ref);
+    expect(first.markdown).toContain("- Assignee: Ada");
+    expect(first.markdown).toContain("- Reviewers: Grace, Lin");
+
+    // Changing Assignee still keeps the fingerprint unchanged.
+    pages[0]!.assignee = "Sam";
+    const assigneeChanged = await x.service.detail(ref, true);
+    expect(assigneeChanged.fingerprint).toBe(first.fingerprint);
+    expect(assigneeChanged.markdown).toContain("- Assignee: Sam");
+
+    // Changing Reviewers updates both preview and fingerprint.
+    pages[0]!.reviewers = ["Grace", "Bob"];
+    const reviewerChanged = await x.service.detail(ref, true);
+    expect(reviewerChanged.markdown).toContain("- Reviewers: Grace, Bob");
+    expect(reviewerChanged.fingerprint).not.toBe(first.fingerprint);
+    expect(fingerprintChanged("input", first.fingerprint, reviewerChanged.fingerprint)).toBe(true);
   });
 });
