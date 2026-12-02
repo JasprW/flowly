@@ -216,3 +216,18 @@ export function upwardMenuHeight(
   const room = Math.floor(chipTop - areaTop - gap);
   return room < min ? null : Math.min(cap, room);
 }
+
+/**
+ * Where an upward chip menu sits inside the area that holds it (PASEO-0.16-SPEC §3.4a): its left edge at the chip's,
+ * moved left so `minWidth` still fits `edge` from the area's right side; its bottom `gap` above the chip's top; its width
+ * kept inside the area. Chip and area are window coordinates.
+ */
+export function upwardMenuAnchor(
+  chip: { x: number; top: number },
+  area: { x: number; y: number; width: number; height: number },
+  { minWidth = 240, maxWidth = 320, edge = 8, gap = 6 }: { minWidth?: number; maxWidth?: number; edge?: number; gap?: number } = {},
+): { left: number; bottom: number; minWidth: number; maxWidth: number } {
+  const left = Math.max(0, Math.min(Math.round(chip.x - area.x), Math.floor(area.width - minWidth - edge)));
+  const width = Math.max(0, Math.min(maxWidth, Math.floor(area.width - left - edge)));
+  return { left, bottom: Math.round(area.y + area.height - chip.top + gap), minWidth: Math.min(minWidth, width), maxWidth: width };
+}

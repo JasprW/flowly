@@ -9,7 +9,7 @@ import { Label, font, message, noFocusRing, radius, space, tint, touch, useTheme
 import { useMotionPresence, lerp } from "./motion";
 import { t } from "../shared/i18n";
 import { currentModel, modelOptions } from "./options";
-import { menuMinHeight, textLineHeight, upwardMenuHeight } from "./geometry";
+import { menuMinHeight, textLineHeight, upwardMenuAnchor, upwardMenuHeight } from "./geometry";
 
 type Feature = NonNullable<PaseoAgent["features"]>[number];
 /** Composer popups; "subagents" is the Subagents chip (SUBAGENTS-SPEC). */
@@ -165,11 +165,14 @@ const floatingMenuMin = () =>
 
 type MenuItem = { id: string; label: string; detail?: string; badge?: string; selected?: boolean; disabled?: boolean; onPress?(): void };
 
+/** Where a floating chip menu sits in the pane that holds it (upwardMenuAnchor) and how tall it may be. */
+type MenuAnchor = { left: number; bottom: number; minWidth: number; maxWidth: number; maxHeight: number };
+
 /**
- * Floating (desktop) or inline (sheet) menu with a short fade/rise. `maxHeight` bounds a floating menu to the room above
- * its chip; the footer scrolls with the items, so the list keeps all of that height.
+ * Floating (desktop) or inline (sheet) menu with a short fade/rise. A floating menu sits at `anchor` in the session pane
+ * (its touch area covers the whole menu); the footer scrolls with the items, so the list keeps all of the height.
  */
-export function ChipMenu({ open, items, inline, footer, maxHeight }: { open: boolean; items: MenuItem[]; inline: boolean; footer?: ReactNode; maxHeight?: number }) {
+export function ChipMenu({ open, items, inline, footer, anchor }: { open: boolean; items: MenuItem[]; inline: boolean; footer?: ReactNode; anchor?: MenuAnchor }) {
   const { colors } = useTheme();
   const presence = useMotionPresence(open ? true : undefined, open ? "menu" : "");
   if (!presence.item) return null;
@@ -177,9 +180,7 @@ export function ChipMenu({ open, items, inline, footer, maxHeight }: { open: boo
     <Animated.View
       pointerEvents={presence.active ? "auto" : "none"}
       style={[
-        inline
-          ? { marginTop: space[1] }
-          : { position: "absolute", left: 0, bottom: "100%", marginBottom: 6, minWidth: 240, maxWidth: 320, maxHeight, zIndex: 30 },
+        inline || !anchor ? { marginTop: space[1] } : { position: "absolute", ...anchor, zIndex: 30 },
         {
           padding: 4,
           borderRadius: radius.lg,
@@ -195,7 +196,7 @@ export function ChipMenu({ open, items, inline, footer, maxHeight }: { open: boo
         },
       ]}
     >
-      <ScrollView style={{ maxHeight: inline || maxHeight ? undefined : 360, flexGrow: 0, flexShrink: 1 }} nestedScrollEnabled keyboardShouldPersistTaps="handled">
+      <ScrollView style={{ flexGrow: 0, flexShrink: 1 }} nestedScrollEnabled keyboardShouldPersistTaps="handled">
       {items.map((item) => (
         <Pressable
           key={item.id}
@@ -236,8 +237,14 @@ export function ChipMenu({ open, items, inline, footer, maxHeight }: { open: boo
   );
 }
 
-/** Model · Reasoning · Permissions chips under the composer (Paseo layout). */
-export function ComposerChips({
+type MenuFit = { menu: ChipMenuId; height: number | null; anchor?: MenuAnchor };
+
+/**
+ * Model · Reasoning · Permissions chips under the composer (Paseo layout). `row` goes under the composer; `layer` is the
+ * last child of `area`, the session pane, so a floating menu stays inside the pane's touch bounds (Android hands a scroll
+ * only to children inside their parent) while it sits at its chip.
+ */
+export function useComposerChips({
   config,
   menu,
   setMenu,
@@ -253,39 +260,45 @@ export function ComposerChips({
   inline: boolean;
   disabled: boolean;
   onOpenInPaseo?: () => void;
-  /** The view a floating menu may cover; its top bounds the menu's height (window top when absent). */
-  area?: RefObject<View | null>;
+  /** The session pane: a floating menu is drawn in it, and its top bounds the menu's height. */
+  area: RefObject<View | null>;
   /** The composer's settled keyboard lift; a change re-measures the room above the chips. */
   lift?: number;
-}) {
+}): { row: ReactNode; layer: ReactNode } {
   const { colors } = useTheme();
-  const row = useRef<View | null>(null);
-  /** Room above the chips for a floating menu; undefined until measured (or while the keyboard closes), null when not even one row fits. */
-  const [room, setRoom] = useState<number | null | undefined>(undefined);
+  const chips = useRef<Partial<Record<ChipMenuId, View | null>>>({});
+  /** The open menu's measured room and place; undefined until measured (or while the keyboard closes). A null height: not even one row fits. */
+  const [fit, setFit] = useState<MenuFit | undefined>(undefined);
+  // Kept per menu so a closing menu fades out where it was.
+  const placed = useRef<Partial<Record<ChipMenuId, MenuAnchor>>>({});
+  if (fit?.anchor) placed.current[fit.menu] = fit.anchor;
   const floating = !inline && !!menu && menu !== "subagents";
   // Measured on open, when the keyboard lift settles (its animation has ended) and when the window changes while it is
-  // open. The menu shows only once a measurement fits its tallest possible row whole. With less, the keyboard is what lifted the chips
-  // there (the pane header and the message box sit above them): it closes, and the settled drop re-measures.
+  // open. The menu shows only once a measurement fits its tallest possible row whole. With less, the keyboard is what
+  // lifted the chips there (the pane header and the message box sit above them): it closes, and the settled drop re-measures.
   useEffect(() => {
-    if (!floating) {
-      setRoom(undefined);
+    if (!floating || !menu) {
+      setFit(undefined);
       return;
     }
     let live = true;
     const measure = () =>
-      row.current?.measureInWindow((_x, chipTop) => {
-        const fit = (areaTop: number) => {
+      chips.current[menu]?.measureInWindow((chipX, chipTop) =>
+        area.current?.measureInWindow((x, y, width, height) => {
           if (!live) return;
-          const height = upwardMenuHeight(chipTop, areaTop, { min: floatingMenuMin() });
-          if (height === null && Platform.OS !== "web" && Keyboard.isVisible()) {
+          const room = upwardMenuHeight(chipTop, y, { min: floatingMenuMin() });
+          if (room === null && Platform.OS !== "web" && Keyboard.isVisible()) {
             // Hidden until the keyboard has closed and the settled lift re-measures.
             Keyboard.dismiss();
-            setRoom(undefined);
-          } else setRoom(height);
-        };
-        if (area?.current) area.current.measureInWindow((_ax, areaTop) => fit(areaTop));
-        else fit(0);
-      });
+            setFit(undefined);
+          } else
+            setFit({
+              menu,
+              height: room,
+              anchor: room === null ? undefined : { ...upwardMenuAnchor({ x: chipX, top: chipTop }, { x, y, width, height }), maxHeight: room },
+            });
+        }),
+      );
     measure();
     const later = setTimeout(measure, 300);
     const sub = Dimensions.addEventListener("change", measure);
@@ -295,18 +308,20 @@ export function ComposerChips({
       sub.remove();
     };
   }, [floating, menu, area, lift]);
-  /** A floating menu opens once measured; with no keyboard to close, a lack of room falls back to the inline list. */
-  const shown = (id: ChipMenuId) => menu === id && (inline || room !== undefined);
-  const fitHeight = room ?? undefined;
+  const current = fit?.menu === menu ? fit : undefined;
+  /** No room even with the keyboard closed: the open menu falls back to the inline list under the chips. */
+  const below = inline || current?.height === null;
   const toggle = (id: ChipMenuId) => setMenu(menu === id ? null : id);
   const fast = config.features.filter((f) => f.type === "toggle" && f.value);
   const switchable = config.models.length > 0;
-  const menuFor = (id: ChipMenuId) =>
-    id === "model" ? (
+  const menuFor = (id: ChipMenuId, anchor?: MenuAnchor) => {
+    const open = menu === id && (below || !!anchor);
+    return id === "model" ? (
       <ChipMenu
-        open={shown("model")}
-        inline={inline || room === null}
-        maxHeight={fitHeight}
+        key={id}
+        open={open}
+        inline={below}
+        anchor={anchor}
         items={[
           ...(switchable
             ? config.models.map((m) => ({
@@ -340,9 +355,10 @@ export function ComposerChips({
       />
     ) : id === "thinking" ? (
       <ChipMenu
-        open={shown("thinking")}
-        inline={inline || room === null}
-        maxHeight={fitHeight}
+        key={id}
+        open={open}
+        inline={below}
+        anchor={anchor}
         items={config.thinking.map((level) => ({
           id: level.id,
           label: level.label,
@@ -357,9 +373,10 @@ export function ComposerChips({
       />
     ) : (
       <ChipMenu
-        open={shown("mode")}
-        inline={inline || room === null}
-        maxHeight={fitHeight}
+        key={id}
+        open={open}
+        inline={below}
+        anchor={anchor}
         items={config.modes.map((m) => ({
           id: m.id,
           label: m.label,
@@ -372,15 +389,21 @@ export function ComposerChips({
         }))}
       />
     );
+  };
   const chip = (id: ChipMenuId, node: ReactNode) => (
-    <View key={id} style={{ position: "relative" }}>
-      {!inline && room !== null && menuFor(id)}
+    <View
+      key={id}
+      collapsable={false}
+      ref={(view) => {
+        chips.current[id] = view;
+      }}
+    >
       {node}
     </View>
   );
-  return (
+  const row = (
     <View>
-      <View ref={row} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 2 }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 2 }}>
         {chip("model", (
           <Chip icon="Cpu" text={`${config.modelLabel}${fast.length ? ` · ${fast.map((f) => f.label).join(", ")}` : ""}`} label={t("Model: {modelLabel}", { modelLabel: config.modelLabel })} open={menu === "model"} disabled={disabled} onPress={() => toggle("model")} />
         ))}
@@ -393,7 +416,15 @@ export function ComposerChips({
             <Chip icon="ShieldCheck" text={config.modeLabel || t("Permissions")} label={t("Permissions: {label}", { label: config.modeLabel || t("default") })} open={menu === "mode"} disabled={disabled} onPress={() => toggle("mode")} />
           ))}
       </View>
-      {(inline || room === null) && menu && menu !== "subagents" && menuFor(menu)}
+      {below && menu && menu !== "subagents" && menuFor(menu)}
     </View>
   );
+  const ids: ChipMenuId[] = ["model", "thinking", "mode"];
+  const layer = below
+    ? null
+    : ids.map((id) => {
+        const anchor = current?.menu === id ? current.anchor : menu === id ? undefined : placed.current[id];
+        return anchor ? menuFor(id, anchor) : null;
+      });
+  return { row, layer };
 }

@@ -12,6 +12,7 @@ import {
   keyboardOverlap,
   laneRevealOffset,
   cardRevealOffset,
+  upwardMenuAnchor,
   upwardMenuHeight,
   menuMinHeight,
   textLineHeight,
@@ -202,4 +203,14 @@ test("an upward chip menu fits the room above its chip", () => {
   expect(upwardMenuHeight(182, 100, { min })).toBeNull();
   expect(upwardMenuHeight(183, 100)).toBe(69);
   expect(upwardMenuHeight(182, 100)).toBeNull();
+});
+
+test("an upward chip menu sits at its chip inside the pane that holds it", () => {
+  const pane = { x: 1000, y: 50, width: 400, height: 800 };
+  // At the chip, 6 above its top, measured from the pane's bottom.
+  expect(upwardMenuAnchor({ x: 1012, top: 760 }, pane)).toEqual({ left: 12, bottom: 96, minWidth: 240, maxWidth: 320 });
+  // A chip near the right edge moves the menu left so its least width stays inside.
+  expect(upwardMenuAnchor({ x: 1200, top: 760 }, pane)).toEqual({ left: 152, bottom: 96, minWidth: 240, maxWidth: 240 });
+  // A pane narrower than the least width: the menu fills it from the left.
+  expect(upwardMenuAnchor({ x: 1100, top: 760 }, { ...pane, width: 200 })).toEqual({ left: 0, bottom: 96, minWidth: 192, maxWidth: 192 });
 });

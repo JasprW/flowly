@@ -52,7 +52,7 @@ import { maxImages } from "../shared/composer";
 import { newMessageId, rememberSentImages } from "./sent-images";
 import { eventPoint, menuHandlers, useMenuOpener, type MenuEntry } from "./context-menu";
 import { useBoardView } from "./board-view";
-import { ComposerChips, useSessionConfig, type ChipMenuId } from "./session-settings";
+import { useComposerChips, useSessionConfig, type ChipMenuId } from "./session-settings";
 import { SubagentsChip } from "./subagents";
 import { RenameSession } from "./session-rename";
 import {
@@ -553,6 +553,22 @@ function SessionPreviewView({
       () => onDraftChange(sessionId, draftBuffer.read().trim() ? `${draftBuffer.read()}\n${m.text}` : m.text),
       (e) => setError(message(e)),
     );
+  const chips = useComposerChips({
+    config,
+    menu: chipMenu,
+    setMenu: setChipMenu,
+    inline: false,
+    area: root,
+    lift: keyboard.inset,
+    disabled: !!active?.archivedAt,
+    onOpenInPaseo:
+      typeof navigation?.openAgent === "function"
+        ? () => {
+            setChipMenu(null);
+            openNativeSession(navigation, sessionId, hostId);
+          }
+        : undefined,
+  });
   const renderComposer = () => {
     if (!active) return null;
     return (
@@ -819,23 +835,7 @@ function SessionPreviewView({
           </View>
           <View style={{ flexDirection: "row", alignItems: "center", gap: space[2], zIndex: 2 }}>
             <View style={{ flex: 1, minWidth: 0 }}>
-              <ComposerChips
-                config={config}
-                menu={chipMenu}
-                setMenu={setChipMenu}
-                inline={false}
-                area={root}
-                lift={keyboard.inset}
-                disabled={!!active.archivedAt}
-                onOpenInPaseo={
-                  typeof navigation?.openAgent === "function"
-                    ? () => {
-                        setChipMenu(null);
-                        openNativeSession(navigation, sessionId, hostId);
-                      }
-                    : undefined
-                }
-              />
+              {chips.row}
             </View>
           </View>
       </>
@@ -1068,6 +1068,8 @@ function SessionPreviewView({
           {renderComposer()}
         </Animated.View>
       )}
+      {/* Chip menus are drawn in the pane, above the composer, so their scroll stays inside the pane's touch bounds. */}
+      {active && chips.layer}
       {renaming && visible && active && (
         <RenameSession
           title={active.title || ""}

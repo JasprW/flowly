@@ -18,6 +18,8 @@
 | 第五轮返工（最低高度按最高选项算：名称一行 + 说明两行，乘字号缩放，缩放为 1 时 69）：typecheck、`npm test` | 退出码 0；174 个文件通过、1 个跳过；1654 项通过、6 项跳过；geometry 19 项含 183/182 临界用例；插件已重载 |
 | 第五轮返工：web 420×460、1400×560 复测 | 通过：18 个模型都可滚到并命中，页面无错误；单行说明的选项实测 43 px |
 | 第六轮（每行按像素向上取整；1.15 倍字号 × 3 倍密度门槛 78 dp = 234 px ≥ 232 px，77 dp 不展开）：typecheck、`npm test` | 退出码 0；174 个文件通过、1 个跳过；1654 项通过、6 项跳过 |
+| 第七轮（浮层改画在 session 面板根容器，按 chip 位置定位）：typecheck、`npm test` | 退出码 0；174 个文件通过、1 个跳过；1655 项通过、6 项跳过（新增 `upwardMenuAnchor` 用例）；插件已重载 |
+| 第七轮：web 1400×560、420×460、1400×900 Model 浮层；420×460 Permissions 浮层 | 通过：浮层贴在 chip 上方、顶部在面板内；18 个模型 / 4 个权限模式都可滚到并命中；Permissions 浮层左移后右边留在面板内（`fit-mode-420x460.png`）；再点 chip 浮层关闭；页面无错误 |
 | 真机键盘保持打开时首尾模型可滚到并点选 | 未运行：2026-12-02 手机未连接（`adb devices` 为空，AndroMeld 未启动）。键盘相关的重测与收起键盘只在原生端执行，web 无法模拟 |
 | 返工 1：当前模型改为 composer `agent.model` → `runtimeInfo.model` → 保存的 `model` → provider 默认模型 | `client/options.test.ts` 单测覆盖取值顺序、alias、默认模型回退；用默认模型的真实 session 上的打勾未实测（Tinylink session 都存了显式模型） |
 
