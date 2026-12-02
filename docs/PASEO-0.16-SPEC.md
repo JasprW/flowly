@@ -92,7 +92,7 @@
 
 - **API**：§3.3 的 `PluginComposer.setModel(modelId)`。运行中的 agent 保留 provider（`setProvider` 会被拒绝），所以只能在同一 provider 内切换，与 Paseo 原生 composer 一致。CLI（0.18.2）的 `agent update` 没有模型参数，不能走 `sessions.configure`。
 - **探测**：A。侧栏 session composer 用 `useComposers({ agentId })`（hook 存在才调用；宿主不变，所以 hook 顺序稳定），取第一个 composer。
-- **行为**：卡片侧栏 Model chip 的菜单（桌面和手机都是 chip 上方的浮层，`session-preview.tsx` 固定传 `inline={false}`；最高 360，超出可滚动）：
+- **行为**：卡片侧栏 Model chip 的菜单（桌面和手机都是 chip 上方的浮层，`session-preview.tsx` 固定传 `inline={false}`；超出可滚动）。Model、Reasoning、Permissions 三个浮层的高度不超过 chip 上沿到 session 面板上沿的距离减 14（`upwardMenuHeight`），上限 420；打开时测量，打开期间键盘抬升动画结束（composer 的稳定抬升值变化）、窗口尺寸变化时重新测量。能放下一行的最低高度是最高的一条选项加浮层的内边距和边框（`menuMinHeight`）：选项名一行（font.md，行高 19）加说明最多两行（font.xs，行高 16），乘系统字号缩放，每行再按像素向上取整（Android 逐行取整），加上下内边距 4 + 4，取整到 dp，且不低于 44（手机）/ 40（桌面）；字号缩放为 1 时是 59 + 10 = 69；页脚（`Change in Paseo` 等）随选项一起滚动，不占固定高度。测量结果达到这个高度之前浮层不显示。放不下一行时，只可能是键盘把 composer 抬到了面板顶部附近：此时收起键盘，浮层保持隐藏，composer 回落、稳定后重新测量再展开，所以浮层得到整个面板的高度。没有键盘可收时（理论上不会出现）退回 chip 下方的行内列表。所以窗口矮或键盘弹起时浮层顶部不会超出面板，每一项都能滚到并点到：
   - 当前模型：依次取 composer 的 `agent.model`、agent 的 `runtimeInfo.model`、agent 保存的 `model` 中第一个非空值，按 id、再按 alias 对到模型列表；三者都为空时取列表里 `isDefault` 的模型。chip 文字、打勾和“点的是不是当前模型”都用它，所以用 provider 默认模型的 session 也有打勾项，点它不会写入显式模型。
   - 能拿到 composer、session 未归档、模型列表读到时：列出该 session provider 的模型（`providers.listModels(provider, { cwd })`，`isSelectable !== false`），当前模型打勾。点其他模型调用 `setModel`，成功后 toast `Model: {label}` 并重读 session；被拒绝时 toast 宿主给出的错误，不做其他改动。点当前模型只关菜单。
   - provider 的 features（如 Fast mode）仍只读列在模型下方；有 features 且能打开原生 session 时保留 `Change in Paseo`。

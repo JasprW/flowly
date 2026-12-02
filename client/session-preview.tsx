@@ -224,6 +224,15 @@ function SessionPreviewView({
   const focusedRef = useRef(false);
   focusedRef.current = focused;
   const keyboard = useKeyboardInset(visible, useReducedMotion());
+  /** The session pane: chip menus open upward within it (PASEO-0.16-SPEC §3.4a). */
+  const root = useRef<View | null>(null);
+  const rootRef = useCallback(
+    (view: View | null) => {
+      root.current = view;
+      keyboard.ref(view);
+    },
+    [keyboard.ref],
+  );
   const lock = useRef(false);
   const transcript = useRef<TranscriptHandle | null>(null);
   const mounted = useRef(visible);
@@ -815,6 +824,8 @@ function SessionPreviewView({
                 menu={chipMenu}
                 setMenu={setChipMenu}
                 inline={false}
+                area={root}
+                lift={keyboard.inset}
                 disabled={!!active.archivedAt}
                 onOpenInPaseo={
                   typeof navigation?.openAgent === "function"
@@ -852,7 +863,7 @@ function SessionPreviewView({
   perfEnd("switch.preview.own", switchStart);
   return (
     <View
-      ref={keyboard.ref}
+      ref={rootRef}
       onLayout={keyboard.onLayout}
       style={{ flex: 1, minHeight: 0, minWidth: 0 }}
       // Any press inside the session counts as looking at it (does not claim the responder).

@@ -18,6 +18,7 @@ import { Icon, TextInput } from "@getpaseo/plugin/client/react-native";
 import { motionDuration, useMotionValue, lerp } from "./motion";
 import { useShortcutBlock } from "./shortcuts";
 import { composerEnterAction, type ComposerKey } from "./session-input";
+import { textLineHeight } from "./geometry";
 import { formatLocale, t } from "../shared/i18n";
 
 /** Host Paseo scale (0.11.2): 4pt grid, 12–18 type, 4–12 radii. */
@@ -102,7 +103,7 @@ export function Label({
         userSelect: selectable === false ? "none" : undefined,
         color: color || (muted ? colors.foregroundMuted : colors.foreground),
         fontSize: size,
-        lineHeight: Math.round(size * 1.45),
+        lineHeight: textLineHeight(size),
         fontWeight: bold ? "600" : medium ? "500" : "400",
         fontStyle: italic ? "italic" : undefined,
         fontFamily: mono ? monoFont : undefined,

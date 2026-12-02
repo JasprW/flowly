@@ -172,3 +172,47 @@ export function keyboardOverlap(viewBottom: number, keyboardTop: number | null):
   if (keyboardTop === null) return 0;
   return Math.max(0, Math.round(viewBottom - keyboardTop));
 }
+
+/** Line height of a Label of font size `size` (client/ui.tsx). */
+export function textLineHeight(size: number): number {
+  return Math.round(size * 1.45);
+}
+
+/**
+ * The least height a chip menu needs to show its tallest possible row whole: one label line and at most `detailLines`
+ * detail lines (line heights given, scaled by the system font scale like the text itself, each line rounded up to whole
+ * pixels as Android draws it), the row's 4 + 4 padding and its `rowMin` (44 on touch screens, 40 elsewhere), plus the
+ * menu's padding (4 + 4) and border (1 + 1). Rounded up to a whole dp.
+ */
+export function menuMinHeight({
+  label,
+  detail,
+  detailLines,
+  rowMin,
+  fontScale = 1,
+  pixelRatio = 1,
+}: {
+  label: number;
+  detail: number;
+  detailLines: number;
+  rowMin: number;
+  fontScale?: number;
+  pixelRatio?: number;
+}): number {
+  const line = (height: number) => Math.ceil(height * fontScale * pixelRatio - 1e-6) / pixelRatio;
+  return Math.max(rowMin, Math.ceil(line(label) + detailLines * line(detail) + 8 - 1e-6)) + 10;
+}
+
+/**
+ * Height left for an upward chip menu (PASEO-0.16-SPEC §3.4a): the space between the top of the area it may cover and
+ * the chip's top, minus the gap (the menu's 6 px offset and a margin), capped at `cap`; null when not even `min` (one
+ * whole row, see menuMinHeight) fits, so the caller makes room instead of letting the menu's top leave the area.
+ */
+export function upwardMenuHeight(
+  chipTop: number,
+  areaTop: number,
+  { cap = 420, min = 69, gap = 14 }: { cap?: number; min?: number; gap?: number } = {},
+): number | null {
+  const room = Math.floor(chipTop - areaTop - gap);
+  return room < min ? null : Math.min(cap, room);
+}
