@@ -1421,7 +1421,8 @@ export class AutoReviewService {
             // needs a verdict of its own (§6.3 step 2, E1).
             const prior = incremental ? before.get(r.id) : undefined;
             if (prior && itemPassed(prior) && !r.disputeReason) return { ...r, state: prior.state, ms, ...(prior.detail ? { detail: prior.detail } : {}), reason: "Passed in the previous round; not judged again." };
-            if (prior && minorResult(prior) && !r.disputeReason) {
+            // Only when this round did not change the file it cited: an affected check needs its own verdict.
+            if (prior && minorResult(prior) && !r.disputeReason && !(prior.file && changedNow.has(prior.file))) {
               const { reason: _old, severity: _oldSeverity, file: _oldFile, line: _oldLine, quote: _oldQuote, detail: _oldDetail, ...base } = r;
               return {
                 ...base,

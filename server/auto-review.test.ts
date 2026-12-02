@@ -2376,7 +2376,7 @@ test("rework round: a check that was only a minor finding last time and now fail
 });
 
 test("rework round: a check that was only minor and is left out keeps its minor result, so fixing the only blocking problem passes; a disputed one left out is unavailable (§3.6, E1)", async () => {
-  const scenario = async (extra: Record<string, unknown> = {}) => {
+  const scenario = async (extra: Record<string, unknown> = {}, changed = ["src/b.ts"]) => {
     let round = 0;
     const seen: LlmReviewInput[] = [];
     const llm: LlmReview = async (input) => {
@@ -2392,13 +2392,18 @@ test("rework round: a check that was only minor and is left out keeps its minor 
     await x.turnStarted();
     await mkdir(join(x.a, "src"), { recursive: true });
     await writeFile(join(x.a, "src/b.ts"), "this round");
-    x.repo.changed = ["src/b.ts"];
+    for (const f of changed) await writeFile(join(x.a, f), `this round: ${f}`);
+    x.repo.changed = changed;
     return { review: (await x.deliver(undefined, extra)).tasks[0]!.review!, seen };
   };
   const { review, seen } = await scenario();
   expect(reviewPrompt(seen[1]!)).toContain("A check that passed before, or was only minor, and is not touched by these changes needs no verdict; leave it out and its previous result stays");
   expect(review).toMatchObject({ state: "passed", round: 2 });
   expect(review.items.find((i) => i.id === "g1")).toMatchObject({ state: "failed", severity: "minor", detail: "Old nit in the parser.", file: "src/a.ts", line: 3, reason: "Minor in the previous round; not judged again." });
+  // A minor check whose file this round changed is affected: left out, it needs its own verdict and is unavailable.
+  const affected = await scenario({}, ["src/a.ts", "src/b.ts"]);
+  expect(affected.review.items.find((i) => i.id === "g1")).toMatchObject({ state: "unavailable" });
+  expect(affected.review.state).not.toBe("passed");
   // A disputed check always needs a verdict of its own: left out, it is unavailable.
   const disputed = await scenario({ disputes: [{ id: "g1", reason: "Not part of this card." }] });
   expect(disputed.review.items.find((i) => i.id === "g1")).toMatchObject({ state: "unavailable" });
