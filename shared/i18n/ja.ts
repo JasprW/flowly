@@ -9,6 +9,8 @@ const catalog: Catalog = {
   "A card was already created from this draft. Create again to make a new card with these changes.": "この下書きからはすでにカードが作成されています。もう一度作成すると、この変更で新しいカードを作成します。",
   "It could not be loaded, so it was kept.": "読み込めなかったため、残しました。",
   "It was changed in another window and was kept.": "別のウィンドウで変更されたため、残しました。",
+  "{n} saved description images were left out: the description holds at most {limit} images.": "説明の保存済み画像 {n} 枚は復元されませんでした：説明に入れられる画像は最大 {limit} 枚です。",
+  "{n} saved instruction images were left out: the instruction holds at most {limit} images.": "指示の保存済み画像 {n} 枚は復元されませんでした：指示に入れられる画像は最大 {limit} 枚です。",
   "{n} saved images were left out: this form holds at most {limit} images.": "保存済みの画像 {n} 枚は復元されませんでした：このフォームに入れられる画像は最大 {limit} 枚です。",
   "Command": "コマンド",
   "Review model": "レビューモデル",

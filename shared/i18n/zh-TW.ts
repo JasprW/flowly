@@ -9,6 +9,8 @@ const catalog: Catalog = {
   "A card was already created from this draft. Create again to make a new card with these changes.": "這份草稿已經建立過一張卡片。再次點擊建立，會用這些修改新建一張卡片。",
   "It could not be loaded, so it was kept.": "它無法讀取，因此保留。",
   "It was changed in another window and was kept.": "它已在另一個視窗中被修改，因此保留。",
+  "{n} saved description images were left out: the description holds at most {limit} images.": "描述中有 {n} 張已儲存的圖片未還原：描述最多容納 {limit} 張圖片。",
+  "{n} saved instruction images were left out: the instruction holds at most {limit} images.": "指令中有 {n} 張已儲存的圖片未還原：指令最多容納 {limit} 張圖片。",
   "{n} saved images were left out: this form holds at most {limit} images.": "有 {n} 張已儲存的圖片未還原：此表單最多容納 {limit} 張圖片。",
   "Command": "命令",
   "Review model": "驗收模型",

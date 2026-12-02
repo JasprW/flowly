@@ -9,6 +9,8 @@ const catalog: Catalog = {
   "A card was already created from this draft. Create again to make a new card with these changes.": "Aus diesem Entwurf wurde bereits eine Karte erstellt. Erstelle erneut, um mit diesen Änderungen eine neue Karte anzulegen.",
   "It could not be loaded, so it was kept.": "Er konnte nicht geladen werden und wurde deshalb behalten.",
   "It was changed in another window and was kept.": "Er wurde in einem anderen Fenster geändert und wurde behalten.",
+  "{n} saved description images were left out: the description holds at most {limit} images.": {"one": "{n} gespeichertes Beschreibungsbild wurde weggelassen: Die Beschreibung fasst höchstens {limit} Bilder.", "other": "{n} gespeicherte Beschreibungsbilder wurden weggelassen: Die Beschreibung fasst höchstens {limit} Bilder."},
+  "{n} saved instruction images were left out: the instruction holds at most {limit} images.": {"one": "{n} gespeichertes Anweisungsbild wurde weggelassen: Die Anweisung fasst höchstens {limit} Bilder.", "other": "{n} gespeicherte Anweisungsbilder wurden weggelassen: Die Anweisung fasst höchstens {limit} Bilder."},
   "{n} saved images were left out: this form holds at most {limit} images.": {"one": "{n} gespeichertes Bild wurde weggelassen: Dieses Formular fasst höchstens {limit} Bilder.", "other": "{n} gespeicherte Bilder wurden weggelassen: Dieses Formular fasst höchstens {limit} Bilder."},
   "Command": "Befehl",
   "Review model": "Prüfmodell",

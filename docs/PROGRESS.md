@@ -6,6 +6,13 @@
 
 # Implementation progress
 
+## New task instruction images (card "first Instruction无法插入图片") — 2026-12-02
+
+- Report: New task's Instruction field took no images (on 2026-11-13 they had been merged into the description). User decision 2026-12-02: bring them back beside the description images. Spec: [CARD-IMAGES-SPEC](CARD-IMAGES-SPEC.md) §4.2, [FORM-DRAFTS-SPEC](FORM-DRAFTS-SPEC.md) §2.1, [SESSION-PANE-SPEC](SESSION-PANE-SPEC.md) §6.
+- Code: `client/forms.tsx` wraps the Instruction field in `ImageAttachments` (web: paste, drop, **Add images**, at most 4); they go with the first session's message (`launchKanbanSession` `images` + `clientMessageId`, `rememberSentImages`) and are not stored on the card. Drafts keep them in the same image list with a `promptImages` id list (`splitDraftImages` in `client/form-draft-saver.ts`); `formDraftImageLimit` is now `cardImageLimit + maxImages`.
+- Auto review round 1: a merge after a failed load used one total limit, so 4 saved + 1 new instruction image kept 5 and the form dropped the new one silently. `mergeAfterFailedLoad` now takes New task's instruction limit and merges each field within its own limit (new images first), and `DraftNotice` names the field (2 new strings, all catalogs).
+- Test: `client/form-draft-saver.test.ts` split test and per-field merge test. Onboarding: no change (the tour and tips do not mention first-message images). Telemetry: no field.
+
 ## Memory card limit counts new memories only (card "单个任务记忆条数上限优化") — 2026-11-27
 
 - Problem: `MEMORY_LIMIT` counted every note a card had written, so a `supersedes` correction spent a slot and the note it replaced kept one too. Two SQE cards hit the limit with 3 active notes; one Flowly card spent 4 slots on a single note it corrected 3 times.

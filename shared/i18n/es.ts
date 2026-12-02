@@ -9,6 +9,8 @@ const catalog: Catalog = {
   "A card was already created from this draft. Create again to make a new card with these changes.": "Ya se creó una tarjeta desde este borrador. Vuelve a crear para hacer una tarjeta nueva con estos cambios.",
   "It could not be loaded, so it was kept.": "No se pudo cargar, así que se conservó.",
   "It was changed in another window and was kept.": "Se cambió en otra ventana y se conservó.",
+  "{n} saved description images were left out: the description holds at most {limit} images.": {"one": "Se omitió {n} imagen guardada de la descripción: la descripción admite como máximo {limit} imágenes.", "other": "Se omitieron {n} imágenes guardadas de la descripción: la descripción admite como máximo {limit} imágenes."},
+  "{n} saved instruction images were left out: the instruction holds at most {limit} images.": {"one": "Se omitió {n} imagen guardada de la instrucción: la instrucción admite como máximo {limit} imágenes.", "other": "Se omitieron {n} imágenes guardadas de la instrucción: la instrucción admite como máximo {limit} imágenes."},
   "{n} saved images were left out: this form holds at most {limit} images.": {"one": "Se omitió {n} imagen guardada: este formulario admite como máximo {limit} imágenes.", "other": "Se omitieron {n} imágenes guardadas: este formulario admite como máximo {limit} imágenes."},
   "Command": "Comando",
   "Review model": "Modelo de revisión",
