@@ -15,6 +15,7 @@ import {
   defaultGit,
   linkedHead,
   linkedRepos,
+  mayOmit,
   linkedReviewDiff,
   linkedShape,
   numstatShape,
@@ -2375,6 +2376,22 @@ test("rework round: a check that was only a minor finding last time and now fail
   const regression = await scenario("src/b.ts");
   expect(regression).toMatchObject({ state: "rework", round: 2 });
   expect(regression.items.find((i) => i.id === "g1")!.severity).toBe("major");
+});
+
+test("which rework checks may be left out: passed or minor in an untouched file; never a failing, disputed, affected or new one (§3.6)", () => {
+  const changed = new Set(["src/b.ts"]);
+  expect(mayOmit({ state: "passed" }, false, changed)).toBe(true);
+  expect(mayOmit({ state: "na" }, false, changed)).toBe(true);
+  expect(mayOmit({ state: "failed", severity: "minor", file: "src/a.ts" }, false, changed)).toBe(true);
+  expect(mayOmit({ state: "needs_user", severity: "minor" }, false, changed)).toBe(true);
+  // Affected: its file changed this round.
+  expect(mayOmit({ state: "failed", severity: "minor", file: "src/b.ts" }, false, changed)).toBe(false);
+  // Did not pass last time, or decided: it must be judged.
+  expect(mayOmit({ state: "failed", severity: "major", file: "src/a.ts" }, false, changed)).toBe(false);
+  expect(mayOmit({ state: "unavailable" }, false, changed)).toBe(false);
+  // Under dispute, even a pass needs a verdict; no previous result (a guideline that came into scope since) is required.
+  expect(mayOmit({ state: "passed" }, true, changed)).toBe(false);
+  expect(mayOmit(undefined, false, changed)).toBe(false);
 });
 
 test("rework round: a check that was only minor and is left out keeps its minor result, so fixing the only blocking problem passes; a disputed one left out is unavailable (§3.6, E1)", async () => {

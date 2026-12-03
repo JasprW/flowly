@@ -375,7 +375,7 @@ export async function linkedShape(repos: readonly LinkedRepo[], baseRef?: string
  * Round ≥ 2 (§3.6): a check the reviewer may leave out, its previous result staying: one that passed before, or was
  * only minor in a file this round did not change; never one under dispute (§6.3 step 2, E1).
  */
-function mayOmit(prior: Pick<ReviewItem, "state" | "severity" | "file"> | undefined, disputed: boolean, changedNow: ReadonlySet<string>): boolean {
+export function mayOmit(prior: Pick<ReviewItem, "state" | "severity" | "file"> | undefined, disputed: boolean, changedNow: ReadonlySet<string>): boolean {
   if (!prior || disputed) return false;
   return itemPassed(prior) || (minorResult(prior) && !(prior.file && changedNow.has(prior.file)));
 }
@@ -1394,8 +1394,9 @@ export class AutoReviewService {
         input.changedThisRound = [...changedNow].sort().slice(0, 200);
         input.changedThisRoundTotal = changedNow.size;
       }
-      // Tell the reviewer, check by check, whether it may leave one out (same rule as a missing verdict below).
-      input.checks = input.checks.map((c) => (c.previous ? { ...c, verdict: mayOmit(before.get(c.id), !!c.dispute, changedNow) ? ("optional" as const) : ("required" as const) } : c));
+      // Tell the reviewer, check by check, whether it may leave one out (same rule as a missing verdict below); a check with no
+      // previous result (a guideline that came into scope since) is required.
+      input.checks = input.checks.map((c) => ({ ...c, verdict: mayOmit(before.get(c.id), !!c.dispute, changedNow) ? ("optional" as const) : ("required" as const) }));
     }
     const started = this.clock();
     let result: Awaited<ReturnType<LlmReview>>;
