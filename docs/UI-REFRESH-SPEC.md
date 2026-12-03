@@ -89,8 +89,8 @@ Status: authorized by the user's 2026-10-14 request to redesign the whole Kanban
 
 ## 7i. Composer parity, persistence, context menus, motion (2026-10-15, user request)
 
-- **Composer chips (Paseo layout)**: under the session input, chips for Model · Reasoning · Permissions open upward menus (desktop) or inline lists (native sheet).
-  - Reasoning and permissions apply on selection; the model menu shows the model and provider features (e.g. Fast mode) read-only with "Change in Paseo".
+- **Composer chips (Paseo layout)**: under the session input, chips for Model · Reasoning · Permissions open upward floating menus on desktop and phone (`session-preview.tsx` passes `inline={false}`).
+  - Reasoning and permissions apply on selection; the model menu shows the model and provider features (e.g. Fast mode) read-only with "Change in Paseo". On a Paseo 0.16+ host the model menu lists the provider's models and switches on selection (`docs/PASEO-0.16-SPEC.md` §3.4a); features stay read-only.
   - A running session with an empty input shows Stop in place of Send.
   - The header "Session settings" button is removed (superseded).
 - **Persistence**: unsent drafts and queued follow-ups live on the daemon (`composer.json`: serialized writes, atomic replace, invalid files preserved), so plugin reload and app refresh keep them.
@@ -142,7 +142,7 @@ Status: authorized by the user's 2026-10-14 request to redesign the whole Kanban
   - the session belongs to the card's workspace, is not archived, and the mode is offered;
   - IDs must start with a letter or digit (no option injection).
 - Verified live: reasoning Medium→High and permissions →Plan Mode on a fixture Haiku session, confirmed with `paseo agent inspect` (thinking=high, mode=plan); fixture wrapped up ([screenshot](verification/session-settings.png)).
-- When the SDK gains model/feature setters, the read-only rows become pickers with no other change.
+- When the SDK gains model/feature setters, the read-only rows become pickers with no other change. The model setter arrived with the 0.16 composer API: see `docs/PASEO-0.16-SPEC.md` §3.4a.
 
 ## 7l. Project order (2026-10-15, user request)
 

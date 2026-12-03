@@ -12,6 +12,10 @@ import {
   keyboardOverlap,
   laneRevealOffset,
   cardRevealOffset,
+  upwardMenuAnchor,
+  upwardMenuHeight,
+  menuMinHeight,
+  textLineHeight,
 } from "./geometry";
 
 const viewport = { x: 100, y: 80, width: 600, height: 500 };
@@ -172,4 +176,41 @@ describe("cardRevealOffset", () => {
     expect(cardRevealOffset({ y: 100, height: 80 }, 500, 400, 8)).toBe(92);
     expect(cardRevealOffset({ y: 2, height: 80 }, 500, 400, 8)).toBe(0);
   });
+});
+
+test("an upward chip menu fits the room above its chip", () => {
+  expect(upwardMenuHeight(900, 100)).toBe(420);
+  expect(upwardMenuHeight(400, 100)).toBe(286);
+  expect(upwardMenuHeight(300.6, 0, { cap: 360 })).toBe(286);
+  // One whole row plus the menu's padding and border, or nothing.
+  // Tallest row: a 19 px label line (font.md) and two 16 px detail lines (font.xs), 4 + 4 padding = 59, + 10 menu padding/border.
+  const row = { label: textLineHeight(13), detail: textLineHeight(11), detailLines: 2 };
+  expect(row.label).toBe(19);
+  expect(row.detail).toBe(16);
+  expect(menuMinHeight({ ...row, rowMin: 44 })).toBe(69);
+  expect(menuMinHeight({ ...row, rowMin: 40 })).toBe(69);
+  expect(menuMinHeight({ ...row, detailLines: 0, rowMin: 44 })).toBe(54);
+  expect(menuMinHeight({ ...row, rowMin: 44, fontScale: 1.3 })).toBe(85);
+  // Android rounds each line up to whole pixels: at 1.15× text on a 3× screen the lines are 66 + 56 + 56 px, the row with
+  // its padding and the menu's padding/border 232 px (77.3 dp), so 77 dp (231 px) of room is not enough.
+  const android = menuMinHeight({ ...row, rowMin: 44, fontScale: 1.15, pixelRatio: 3 });
+  expect(android).toBe(78);
+  expect(android * 3).toBeGreaterThanOrEqual(232);
+  expect(upwardMenuHeight(100 + 14 + 77, 100, { min: android })).toBeNull();
+  expect(upwardMenuHeight(100 + 14 + 78, 100, { min: android })).toBe(78);
+  const min = menuMinHeight({ ...row, rowMin: 44 });
+  expect(upwardMenuHeight(183, 100, { min })).toBe(69);
+  expect(upwardMenuHeight(182, 100, { min })).toBeNull();
+  expect(upwardMenuHeight(183, 100)).toBe(69);
+  expect(upwardMenuHeight(182, 100)).toBeNull();
+});
+
+test("an upward chip menu sits at its chip inside the pane that holds it", () => {
+  const pane = { x: 1000, y: 50, width: 400, height: 800 };
+  // At the chip, 6 above its top, measured from the pane's bottom.
+  expect(upwardMenuAnchor({ x: 1012, top: 760 }, pane)).toEqual({ left: 12, bottom: 96, minWidth: 240, maxWidth: 320 });
+  // A chip near the right edge moves the menu left so its least width stays inside.
+  expect(upwardMenuAnchor({ x: 1200, top: 760 }, pane)).toEqual({ left: 152, bottom: 96, minWidth: 240, maxWidth: 240 });
+  // A pane narrower than the least width: the menu fills it from the left.
+  expect(upwardMenuAnchor({ x: 1100, top: 760 }, { ...pane, width: 200 })).toEqual({ left: 0, bottom: 96, minWidth: 192, maxWidth: 192 });
 });
