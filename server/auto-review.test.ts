@@ -15,6 +15,7 @@ import {
   defaultGit,
   linkedHead,
   linkedRepos,
+  mayOmit,
   linkedReviewDiff,
   linkedShape,
   numstatShape,
@@ -1168,8 +1169,10 @@ test("a check still disputed needs a new verdict in every rework round; it does 
   board = await x.deliver();
   // Round 3 is incremental and still shows the dispute; the prompt asks for a verdict on it.
   expect(inputs[2]).toMatchObject({ incremental: true });
-  expect(inputs[2]!.checks.find((c) => c.id === "goal")).toMatchObject({ previous: { state: "passed" }, dispute: { reason: "The user changed the request." } });
-  expect(reviewPrompt(inputs[2]!)).toContain("every disputed check needs a verdict");
+  expect(inputs[2]!.checks.find((c) => c.id === "goal")).toMatchObject({ previous: { state: "passed" }, dispute: { reason: "The user changed the request." }, verdict: "required" });
+  // g1 failed in round 2 (not minor), so it is required too.
+  expect(inputs[2]!.checks.find((c) => c.id === "g1")).toMatchObject({ verdict: "required" });
+  expect(reviewPrompt(inputs[2]!)).toMatch(/- id: goal[\s\S]*?verdict: required/);
   // Left out, it does not keep its round 2 pass.
   expect(board.tasks[0]!.review!.items.find((i) => i.id === "goal")).toMatchObject({ state: "unavailable", reason: "The review session gave no verdict for this check." });
   expect(board.tasks[0]!.review!.items.find((i) => i.id === "g1")).toMatchObject({ state: "passed" });
@@ -2375,6 +2378,22 @@ test("rework round: a check that was only a minor finding last time and now fail
   expect(regression.items.find((i) => i.id === "g1")!.severity).toBe("major");
 });
 
+test("which rework checks may be left out: passed or minor in an untouched file; never a failing, disputed, affected or new one (§3.6)", () => {
+  const changed = new Set(["src/b.ts"]);
+  expect(mayOmit({ state: "passed" }, false, changed)).toBe(true);
+  expect(mayOmit({ state: "na" }, false, changed)).toBe(true);
+  expect(mayOmit({ state: "failed", severity: "minor", file: "src/a.ts" }, false, changed)).toBe(true);
+  expect(mayOmit({ state: "needs_user", severity: "minor" }, false, changed)).toBe(true);
+  // Affected: its file changed this round.
+  expect(mayOmit({ state: "failed", severity: "minor", file: "src/b.ts" }, false, changed)).toBe(false);
+  // Did not pass last time, or decided: it must be judged.
+  expect(mayOmit({ state: "failed", severity: "major", file: "src/a.ts" }, false, changed)).toBe(false);
+  expect(mayOmit({ state: "unavailable" }, false, changed)).toBe(false);
+  // Under dispute, even a pass needs a verdict; no previous result (a guideline that came into scope since) is required.
+  expect(mayOmit({ state: "passed" }, true, changed)).toBe(false);
+  expect(mayOmit(undefined, false, changed)).toBe(false);
+});
+
 test("rework round: a check that was only minor and is left out keeps its minor result, so fixing the only blocking problem passes; a disputed one left out is unavailable (§3.6, E1)", async () => {
   const scenario = async (extra: Record<string, unknown> = {}, changed = ["src/b.ts"]) => {
     let round = 0;
@@ -2397,15 +2416,20 @@ test("rework round: a check that was only minor and is left out keeps its minor 
     return { review: (await x.deliver(undefined, extra)).tasks[0]!.review!, seen };
   };
   const { review, seen } = await scenario();
-  expect(reviewPrompt(seen[1]!)).toContain("A check that passed before, or was only minor, and is not touched by these changes needs no verdict; leave it out and its previous result stays");
+  const prompt = reviewPrompt(seen[1]!);
+  expect(prompt).toContain("Each check below says whether its verdict is required or may be left out");
+  // The daemon marks each check: the blocker that failed is required, the untouched minor one may be left out.
+  expect(prompt).toMatch(/- id: goal[\s\S]*?verdict: required[\s\S]*?- id: g1[\s\S]*?verdict: may be left out/);
   expect(review).toMatchObject({ state: "passed", round: 2 });
   expect(review.items.find((i) => i.id === "g1")).toMatchObject({ state: "failed", severity: "minor", detail: "Old nit in the parser.", file: "src/a.ts", line: 3, reason: "Minor in the previous round; not judged again." });
-  // A minor check whose file this round changed is affected: left out, it needs its own verdict and is unavailable.
+  // A minor check whose file this round changed is affected: marked required, and left out it is unavailable.
   const affected = await scenario({}, ["src/a.ts", "src/b.ts"]);
+  expect(reviewPrompt(affected.seen[1]!)).toMatch(/- id: g1[\s\S]*?verdict: required/);
   expect(affected.review.items.find((i) => i.id === "g1")).toMatchObject({ state: "unavailable" });
   expect(affected.review.state).not.toBe("passed");
   // A disputed check always needs a verdict of its own: left out, it is unavailable.
   const disputed = await scenario({ disputes: [{ id: "g1", reason: "Not part of this card." }] });
+  expect(reviewPrompt(disputed.seen[1]!)).toMatch(/- id: g1[\s\S]*?verdict: required/);
   expect(disputed.review.items.find((i) => i.id === "g1")).toMatchObject({ state: "unavailable" });
   expect(disputed.review.state).not.toBe("passed");
 });
