@@ -156,13 +156,16 @@ input = {
 }
 output = {
   cards: Array<{
-    taskId, title, status, type?, tags: string[], archived: boolean, updatedAt,
+    taskId, title, status, type?, tags: string[], archived: boolean, revision,
+    updatedAt,
     summary?: string,      // 最新摘要的 state + recap，最多 400 字符
     hits: Array<{ source, snippet }>,   // ≤3，同 §3.2
   }>,
   truncated: boolean,
 }
 ```
+
+- `revision` 是卡的 revision，`flowly_edit_card` 的 `cardRevision` 用它（AGENT-CARD-EDIT-SPEC §1）；agent 没有别的读别的卡的途径。
 
 - 范围：调用者所在卡的项目；排除调用者自己的卡。
 - 带上最新摘要，因为 agent 没有读别的卡的工具，片段加摘要通常就够判断要不要参考那张卡。

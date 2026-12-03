@@ -11,7 +11,7 @@ import { isResolved, linksOf } from "../shared/links";
 import { cardImagePath } from "./card-images";
 import { absoluteTarget, artifactsOf } from "../shared/artifacts";
 import { turnChecklist } from "../shared/turn-checklist";
-import { changeTags, normalizeTags, projectTagStats, tagChangeNote } from "../shared/tags";
+import { changeTags, normalizeTags, projectTagStats, tagChangeNote, type TagChange } from "../shared/tags";
 import { setTags } from "./store";
 import { fingerprintChanged } from "./connectors/fingerprint";
 import { artifactRoots, dropArtifact, externalArtifact, missingArtifacts, normalizeTarget, putArtifact, type NewArtifact } from "./artifacts";
@@ -65,6 +65,7 @@ import {
   type WorkpadInput,
   type ExternalContext,
   type ReadExternalInput,
+  editCardInputSchema,
 } from "../shared/tools";
 import { BoardStore } from "./store";
 import { BoardService } from "./service";
@@ -112,6 +113,8 @@ export class AgentService {
   guardrails?: GuardrailsService;
   /** Starts the automatic review of an agent delivery (AUTO-REVIEW-SPEC §3.1); set by the plugin entry. Never awaited. */
   onDelivered?: (delivery: DeliveredReview, paseo: PaseoApi) => void;
+  /** The board's after-status work (reopen restore, Done review, wrap-up) for a card flowly_edit_card moved; set by the plugin entry. */
+  onCardStatus?: (previous: string, task: Task, paseo: PaseoApi) => void;
   /** flowly_recall (PROJECT-MEMORY-SPEC §6.4): read-only. */
   async recall(identity: ToolIdentity, raw: RecallInput) {
     const input = recallInputSchema.parse(raw);
@@ -447,6 +450,129 @@ export class AgentService {
     const { responseDetail, ...input } = agentCallSchema.parse(raw);
     return responseDetail === "full" ? this.write(identity, action, input) : this.write(identity, action, input, "compact");
   }
+  /** A signed request is good for 15 minutes; a clock up to 30 s behind ours is tolerated. */
+  private checkRequestAge(signed: { issuedAt: string }) {
+    const age = this.clock() - Date.parse(signed.issuedAt);
+    if (age > 15 * 60 * 1000 || age < -30000)
+      throw new ToolError("REQUEST_EXPIRED", "Request is expired. Re-read the task before a new update.");
+  }
+  /**
+   * flowly_edit_card: changes another card of the session's own project through the store edit the board form
+   * uses, recorded as the agent's. The project comes from the session's card; the target's revision must match.
+   */
+  async editCard(identity: ToolIdentity, raw: unknown) {
+    const input = editCardInputSchema.parse(raw);
+    const signed = this.secrets.validateRequest(identity, input.request, input.expectedRevision);
+    this.checkRequestAge(signed);
+    const r = await this.resources(identity);
+    if (r.task.archivedAt || r.project.archivedAt) throw new ToolError("ARCHIVED", "Task or project is archived.");
+    if (["done", "cancelled"].includes(r.task.status))
+      throw new ToolError("TASK_FINISHED", "Only a human can reopen or change a finished task.");
+    if (r.task.revision !== input.expectedRevision.task || r.project.revision !== input.expectedRevision.project)
+      throw new ToolError("REVISION_CONFLICT", "This session's card or project changed. Re-read flowly_get_task.");
+    if (input.cardId === r.task.id)
+      throw new ToolError(
+        "INVALID_INPUT",
+        "This is the session's own card; use flowly_update_status, flowly_set_tags and flowly_set_type for it.",
+      );
+    const fields = {
+      ...(input.title !== undefined ? { title: input.title } : {}),
+      ...(input.description !== undefined ? { description: input.description } : {}),
+      ...(input.priority !== undefined ? { priority: input.priority } : {}),
+      ...(input.type !== undefined ? { type: input.type } : {}),
+      ...(input.status !== undefined ? { status: input.status } : {}),
+    };
+    // Normalized like a tags call, so a malformed tag is TAG_INVALID and not a raw error.
+    const tagsOf = (list: string[]) => {
+      try {
+        return normalizeTags(list);
+      } catch (e) {
+        throw new ToolError("TAG_INVALID", e instanceof Error ? e.message : String(e));
+      }
+    };
+    const add = tagsOf(input.addTags),
+      remove = tagsOf(input.removeTags),
+      tagEdit = add.length > 0 || remove.length > 0,
+      fieldEdit = Object.keys(fields).length > 0;
+    if (!fieldEdit && !tagEdit) throw new ToolError("INVALID_INPUT", "Pass at least one field or tag to change.");
+    // One transaction: the checks read the board the write lands on, and a refused tag change (a human's tag,
+    // the tag limit) leaves the card untouched. The card's revisions are read here, so a human edit between the
+    // read above and this commit returns REVISION_CONFLICT instead of being overwritten.
+    const edit = await this.store.transaction((board) => {
+      // Re-checked here, not only before `resources`: the age and the card binding must still hold at the commit.
+      this.checkRequestAge(signed);
+      const task = board.tasks.find((t) => t.id === identity.taskId),
+        project = board.projects.find((p) => p.id === task?.projectId);
+      if (!task || !project || task.workspaceId !== identity.workspaceId)
+        throw new ToolError("SESSION_MISMATCH", "Card is missing or no longer bound to this workspace.");
+      if (task.archivedAt || project.archivedAt) throw new ToolError("ARCHIVED", "Task or project is archived.");
+      if (["done", "cancelled"].includes(task.status))
+        throw new ToolError("TASK_FINISHED", "Only a human can reopen or change a finished task.");
+      if (task.revision !== input.expectedRevision.task || project.revision !== input.expectedRevision.project)
+        throw new ToolError("REVISION_CONFLICT", "This session's card or project changed. Re-read flowly_get_task.");
+      const target = board.tasks.find((t) => t.id === input.cardId);
+      if (!target || target.projectId !== project.id)
+        throw new ToolError("NOT_FOUND", "No card with that id in this session's project.");
+      if (target.archivedAt) throw new ToolError("INVALID_INPUT", "Archived cards can't be changed.");
+      if (target.revision !== input.cardRevision)
+        throw new ToolError("REVISION_CONFLICT", `The card is at revision ${target.revision}. Re-read it before changing it.`);
+      // Checked before anything is written, like the tags below.
+      if (input.status !== undefined && input.status !== target.status && !laneEnabled(project, input.status))
+        throw new ToolError(
+          "STATUS_UNAVAILABLE",
+          // Every enabled lane is allowed here, not only the agent statuses of the session's own card.
+          `${laneName(project, input.status)} is not a lane in this project. Use one of lanes from get_task.`,
+        );
+      // A refused tag change (a human's tag, the tag limit) leaves the card as it was.
+      const by = { actor: "agent" as const, agentId: identity.agentId, at: new Date(this.clock()).toISOString() };
+      let tagChange: TagChange | undefined;
+      if (tagEdit)
+        try {
+          tagChange = changeTags(target.tags || [], { add, remove }, by);
+        } catch (e) {
+          const text = e instanceof Error ? e.message : String(e);
+          throw new ToolError(text.startsWith("Only the user") ? "TAG_FORBIDDEN" : "TAG_INVALID", text);
+        }
+      const previous = target.status;
+      // The revision and the lane are checked above, so the store edit cannot conflict or pick a disabled lane.
+      const changedTask = fieldEdit
+        ? this.store.applyEdit(board, {
+            id: target.id,
+            revision: target.revision,
+            ...fields,
+            note: input.note,
+            actor: "agent",
+            agentId: identity.agentId,
+          })
+        : target;
+      const tagsChanged = !!tagChange && (tagChange.added.length > 0 || tagChange.removed.length > 0);
+      if (tagChange && tagsChanged) {
+        setTags(changedTask, tagChange.tags);
+        this.store.event(board, {
+          taskId: changedTask.id,
+          agentId: identity.agentId,
+          actor: "agent",
+          action: "tags_changed",
+          // A tag-only edit carries the note here, and the event note must stay within its own limit.
+          note: (fieldEdit ? tagChangeNote(tagChange) : `${tagChangeNote(tagChange)} ${input.note}`).slice(0, 10000),
+        });
+      }
+      return { value: { task: changedTask, previous }, changed: fieldEdit || tagsChanged };
+    });
+    if (edit.task.status !== edit.previous) this.onCardStatus?.(edit.previous, edit.task, r.paseo);
+    this.accesses.set(identity.agentId, { at: new Date(this.clock()).toISOString(), action: "edit_card" });
+    return {
+      card: {
+        id: edit.task.id,
+        title: edit.task.title,
+        status: edit.task.status,
+        priority: edit.task.priority,
+        type: edit.task.type ?? null,
+        tags: (edit.task.tags || []).map((t) => t.tag),
+        revision: edit.task.revision,
+      },
+    };
+  }
   private async continuation(identity: ToolIdentity, revision: ToolContext["revision"]): Promise<Continuation> {
     const r = await this.resources(identity);
     if (r.task.revision !== revision.task || r.project.revision !== revision.project)
@@ -663,12 +789,7 @@ export class AgentService {
           changed: false,
         };
       }
-      const age = this.clock() - Date.parse(signed.issuedAt);
-      if (age > 15 * 60 * 1000 || age < -30000)
-        throw new ToolError(
-          "REQUEST_EXPIRED",
-          "Request is expired. Re-read the task before a new update.",
-        );
+      this.checkRequestAge(signed);
       const task = board.tasks.find((t) => t.id === identity.taskId),
         project = board.projects.find((p) => p.id === task?.projectId);
       if (!task || !project || task.workspaceId !== identity.workspaceId)
