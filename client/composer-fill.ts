@@ -7,13 +7,12 @@ import { fillComposer } from "./web-composer";
 /**
  * Puts a suggested next step from the timeline in a session's Paseo message box (NATIVE-SESSION-SPEC §6.4, PASEO-0.16-SPEC §3.3):
  * after anything already typed, separated by a blank line, with the cursor at its end. Nothing is sent and nothing
- * hidden is added. On a 0.16 host through the composer API (web, desktop and phones); `focus()` brings the session's
- * composer on screen. When it refuses, the earlier text is put back and the caller copies instead. On a 0.15 host the
- * web-only DOM path (`client/web-composer.ts`) stays.
+ * hidden is added. On a 0.16 host through the composer API (web, desktop and phones). `focus()` attempts to bring the
+ * composer on screen and place the cursor. The draft is already written even if focus fails. On a 0.15 host use the
+ * web-only DOM path (`client/web-composer.ts`).
  */
 export async function fillPluginComposer(composer: PluginComposer, text: string): Promise<boolean> {
-  const before = composer.prompt;
-  const next = nextMoveDraft(text, before);
+  const next = nextMoveDraft(text, composer.prompt);
   try {
     composer.setPrompt(next);
   } catch {
@@ -22,15 +21,10 @@ export async function fillPluginComposer(composer: PluginComposer, text: string)
   }
   try {
     await composer.focus({ selection: { start: next.length, end: next.length } });
-    return true;
   } catch {
-    try {
-      composer.setPrompt(before);
-    } catch {
-      // Leave it: the text is the user's to keep or clear.
-    }
-    return false;
+    // Failing to place the cursor should leave the text available for editing.
   }
+  return true;
 }
 
 /** Fills the message box of `agentId`. False: not filled (copy instead). */
