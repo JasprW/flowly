@@ -76,7 +76,7 @@ export function reviewPrompt(input: LlmReviewInput): string {
     // §6.3: from round 2 only the changes since the previous delivery are shown.
     ...(input.incremental
       ? [
-          "This is a rework round: the diff holds only what changed since the previous delivery, and each check shows its previous result. Re-check only the checks that did not pass last time (a previous minor result counts as passed), and look only for regressions these changes introduced. A check that still fails as it did last time keeps its severity; only a new problem that these changes did not cause may be at most minor. A check that passed before, or was only minor, and is not touched by these changes needs no verdict; leave it out and its previous result stays, unless it is marked disputed: every disputed check needs a verdict.",
+          "This is a rework round: the diff holds only what changed since the previous delivery, and each check shows its previous result. Re-check only the checks that did not pass last time (a previous minor result counts as passed), and look only for regressions these changes introduced. A check that still fails as it did last time keeps its severity; only a new problem that these changes did not cause may be at most minor. Each check below says whether its verdict is required or may be left out: a check marked \"may be left out\" needs no verdict unless you find a regression in it (its previous result stays otherwise); every check marked \"required\" needs one.",
           // §3.6: with the previous review's snapshot, the files this round actually changed.
           ...(input.changedThisRound
             ? [
@@ -117,6 +117,7 @@ export function reviewPrompt(input: LlmReviewInput): string {
           `  kind: ${kindLabel[c.kind]}`,
           `  check: ${c.text.replace(/\n/g, " ")}`,
           ...(c.quote ? [`  user's words: ${c.quote.replace(/\s+/g, " ")}`] : []),
+          ...(c.verdict ? [`  verdict: ${c.verdict === "required" ? "required" : "may be left out"}`] : []),
           ...(c.previous ? [`  previous result: ${c.previous.state}${c.previous.severity ? ` (${c.previous.severity})` : ""}${c.previous.detail ? ` — ${c.previous.detail.replace(/\s+/g, " ")}` : ""}`] : []),
           ...(c.dispute
             ? [

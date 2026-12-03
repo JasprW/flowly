@@ -62,7 +62,7 @@
 - 被质疑的内置目标项与卡片专属项没有条目可记 misfire，`insights.guardrails.misfires` 只统计准则与命令的误判；§3.4 “发现新命令但已到上限”的 Insights 提示没有通道，不做。
 - 旧 skill 的会话向 `flowly_update_workpad` 发 `validation`/`confusions` 时返回 `WORKPAD_INVALID` 并说明只收 `acceptance`；旧版 workpad 记录读取时丢掉这些字段，不迁移。
 - `autoReviewRuns(project)` 只看项目开关；旧的 `reviewSetup` 卡片、`reviewDraft`、`memory.*` RPC、`reviews.detect-commands|analyze-history|analysis-status|apply-draft|discard-draft|setup-card`、`insights.add-review-check|pause-review-check|dismiss-review-nudge`、`workpads.resolve-confusion|refresh` 全部删除；存过的 `review_rule`/`review_pause` 建议读取时丢弃。
-- 评审在第 2 轮起用 `git diff <上一轮 sha>` 做增量；上一轮通过且这一轮没给结论的项沿用通过，上一轮只记 `minor`、引用的文件本轮没改且这一轮没给结论的项沿用那条 `minor` 结果（2026-11-27）。
+- 评审在第 2 轮起用 `git diff <上一轮 sha>` 做增量；上一轮通过且这一轮没给结论的项沿用通过，上一轮只记 `minor`、引用的文件本轮没改且这一轮没给结论的项沿用那条 `minor` 结果（2026-11-27）；提示里每个检查由 daemon 标明 `verdict: required` / `may be left out`，判定与省略时的沿用同一规则。
 - 新项目与“编辑项目”的 Auto review 只有开关、成本一句和 Max rework rounds；客户端不调用 `guardrails.detect`，由 daemon 在创建项目和保存开关时识别命令（取消表单不留副作用）。
 - What's new 1.8.0 带“Turn on for this project”按钮，打开当前项目的 Auto review 设置；已有项目的 Auto review 保持关闭，新项目默认开、2 轮。
 

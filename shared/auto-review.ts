@@ -59,8 +59,8 @@ export function reworkStage(events: readonly BoardEvent[], task: Pick<Task, "id"
 /**
  * The turns on the card since the previous rework review finished (§3.3, 2026-11-26): whether one a person started has
  * ended (`reset`), and whether one that is not the rework turn is still open, its starter unknown (`open`). A turn
- * counts as a person's unless its `agent.turn_ended` says `byUser: false` (a background wake-up); the rework turn (the
- * delivering session's first turn after the review) never counts. Only turns that started after the review count.
+ * counts as a person's only when its `agent.turn_ended` says `byUser: true`: a background wake-up (`false`) and a turn of
+ * unknown origin (missing) do not reset; the rework turn (the delivering session's first turn after the review) never counts. Only turns that started after the review count.
  */
 function turnsSinceRework(events: readonly BoardEvent[], taskId: string, previous: Review & { finishedAt: string }) {
   const open = new Map<string, "rework" | "other">();
@@ -75,7 +75,7 @@ function turnsSinceRework(events: readonly BoardEvent[], taskId: string, previou
     } else if (e.action === "agent.turn_ended") {
       const kind = open.get(e.agentId);
       open.delete(e.agentId);
-      if (kind === "other" && e.byUser !== false) reset = true;
+      if (kind === "other" && e.byUser === true) reset = true;
     }
   }
   return { reset, open: [...open.values()].includes("other") };

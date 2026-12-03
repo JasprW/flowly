@@ -59,11 +59,12 @@ test("a delivery continues the round unless a person moved the card or a turn a 
   expect(continuesRound([], "t", prev)).toBe(true);
   // The rework turn (the delivering session's first turn after the review) never counts, even though its message reads as the user's.
   expect(continuesRound([started("2026-10-28T00:02:00.000Z"), ended("2026-10-28T00:02:30.000Z", true)], "t", prev)).toBe(true);
-  // A background wake-up after it does not reset; a person's message does, and so does a turn whose starter is unknown.
+  // A background wake-up or a turn of unknown origin after it does not reset; a person's message does.
   const rework = [started("2026-10-28T00:02:00.000Z"), ended("2026-10-28T00:02:30.000Z", true)];
   expect(continuesRound([...rework, started("2026-10-28T00:03:00.000Z"), ended("2026-10-28T00:03:30.000Z", false)], "t", prev)).toBe(true);
   expect(continuesRound([...rework, started("2026-10-28T00:03:00.000Z"), ended("2026-10-28T00:03:30.000Z", true)], "t", prev)).toBe(false);
-  expect(continuesRound([...rework, started("2026-10-28T00:03:00.000Z"), ended("2026-10-28T00:03:30.000Z", undefined)], "t", prev)).toBe(false);
+  // A turn whose origin is unknown (no byUser) is not known to be a person's: it does not reset (2026-11-27).
+  expect(continuesRound([...rework, started("2026-10-28T00:03:00.000Z"), ended("2026-10-28T00:03:30.000Z", undefined)], "t", prev)).toBe(true);
   // A person's turn in another session of the card resets too, even before the rework turn.
   expect(continuesRound([started("2026-10-28T00:02:00.000Z", "b"), ended("2026-10-28T00:02:30.000Z", true, "b")], "t", prev)).toBe(false);
   // A turn that ended without starting after the review (the delivering turn of the previous review) does not count.

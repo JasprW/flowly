@@ -1559,6 +1559,7 @@ Phase 2 spec: [PHASE-02-SPEC.md](PHASE-02-SPEC.md). Three current-card tools; au
   - PR #131 合入后自动评审第 1 轮返工（major）：同一个本轮没改的文件里与上一轮不同的旧问题仍会退回。用户 2026-11-27 决定改为 minor，同一意见的判定放宽：同一文件时行号相差 ≤ 20 行或任一方没写行号也算同一意见、保持原 severity。用例改为远处另一行记 minor 且卡片通过，相近行、没写行号仍退回（去掉放宽判定时失败）。
   - PR #132 合入后自动评审第 1 轮返工（major）：上一轮记为 minor 的项会跳过两处降级判断，返工轮仍能把未改文件里的另一条旧问题判成 major 退回。改为上一轮 minor（不通过或 needs_user）按上一轮通过处理：这一轮的 fail 必须引用本轮改过的文件，否则记 minor。新增单测：阻塞问题修好后，上一轮 minor 的项在未改文件里判 major 仍只记 minor、卡片通过；引用本轮改过的文件时退回（不改时失败）。
   - PR #133 合入后自动评审第 1 轮返工（major）：返工轮修好唯一的阻塞问题后，评审省略上一轮的 minor 项时，该项被标为 Unavailable，整轮无法通过。提示词改为上一轮只记 minor、未被本轮改动波及的项可以省略；缺 verdict 时沿用上一轮的 minor 结果（reason “Minor in the previous round; not judged again.”），争议项仍必须给结论、省略记 unavailable。新增单测（去掉沿用时失败）。CodeRabbit：上一轮引用的文件本轮改过的 minor 项不沿用，省略记 unavailable，单测覆盖（去掉条件时失败）。
+  - PR #134 合入后自动评审第 1 轮返工（major）：提示没告诉评审哪些上一轮 minor 项必须重判，遗漏受影响项会记 Unavailable。改为 daemon 在提示里逐项标 `verdict: required` / `may be left out`（上一轮没通过、有争议、上一轮 minor 引用的文件本轮改过的为 required；判定与省略沿用共用 `mayOmit`）。同一条意见要求：轮次只在确认 `byUser` 为 true 的回合结束时重置，`byUser` 缺失（来源未知）不再重置（之前按人算，spec §3.3 同步改）。单测覆盖逐项标注与来源未知的回合。
   - 未改（理由回复在 PR 线程里）：Rerun 前删除挂起与事务之间的竞争。窗口只有一次 git 调用的时间，后果是人再按一次 Rerun。
   - 检查：`npm run typecheck` 退出码 0；`npm test` 172 个文件通过、1 个跳过，测试 1615 通过、6 跳过。
 

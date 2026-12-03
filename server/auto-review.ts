@@ -92,6 +92,8 @@ export type JudgedCheck = {
   quote?: string;
   /** Round ≥ 2: its result in the previous round. */
   previous?: { state: string; severity?: string; detail?: string };
+  /** Round ≥ 2, set by the daemon (§3.6): whether the reviewer must judge it or may leave it out, its previous result staying. */
+  verdict?: "required" | "optional";
   /** The agent disputed an earlier finding of this check (§6.3 step 2, E1): judge it, but not on that finding again without new evidence. */
   dispute?: { finding?: string; reason: string; round: number };
 };
@@ -369,6 +371,14 @@ export async function linkedShape(repos: readonly LinkedRepo[], baseRef?: string
   return { shape: { files: paths.size, lines, size: sizeOf(lines) }, paths };
 }
 
+/**
+ * Round ≥ 2 (§3.6): a check the reviewer may leave out, its previous result staying: one that passed before, or was
+ * only minor in a file this round did not change; never one under dispute (§6.3 step 2, E1).
+ */
+function mayOmit(prior: Pick<ReviewItem, "state" | "severity" | "file"> | undefined, disputed: boolean, changedNow: ReadonlySet<string>): boolean {
+  if (!prior || disputed) return false;
+  return itemPassed(prior) || (minorResult(prior) && !(prior.file && changedNow.has(prior.file)));
+}
 /** A minor fail or needs_user: shown, but it never decided the review (§3.6). */
 const minorResult = (i: Pick<ReviewItem, "state" | "severity">) => (i.state === "failed" || i.state === "needs_user") && isMinor(i);
 /** Lines apart within which two fails in the same file count as the same finding (§3.6). */
@@ -1384,6 +1394,8 @@ export class AutoReviewService {
         input.changedThisRound = [...changedNow].sort().slice(0, 200);
         input.changedThisRoundTotal = changedNow.size;
       }
+      // Tell the reviewer, check by check, whether it may leave one out (same rule as a missing verdict below).
+      input.checks = input.checks.map((c) => (c.previous ? { ...c, verdict: mayOmit(before.get(c.id), !!c.dispute, changedNow) ? ("optional" as const) : ("required" as const) } : c));
     }
     const started = this.clock();
     let result: Awaited<ReturnType<LlmReview>>;
@@ -1420,9 +1432,9 @@ export class AutoReviewService {
             // one that was only minor keeps that minor result (§3.6), unless it is still disputed: a disputed check always
             // needs a verdict of its own (§6.3 step 2, E1).
             const prior = incremental ? before.get(r.id) : undefined;
-            if (prior && itemPassed(prior) && !r.disputeReason) return { ...r, state: prior.state, ms, ...(prior.detail ? { detail: prior.detail } : {}), reason: "Passed in the previous round; not judged again." };
+            if (mayOmit(prior, !!r.disputeReason, changedNow) && prior && itemPassed(prior)) return { ...r, state: prior.state, ms, ...(prior.detail ? { detail: prior.detail } : {}), reason: "Passed in the previous round; not judged again." };
             // Only when this round did not change the file it cited: an affected check needs its own verdict.
-            if (prior && minorResult(prior) && !r.disputeReason && !(prior.file && changedNow.has(prior.file))) {
+            if (mayOmit(prior, !!r.disputeReason, changedNow) && prior) {
               const { reason: _old, severity: _oldSeverity, file: _oldFile, line: _oldLine, quote: _oldQuote, detail: _oldDetail, ...base } = r;
               return {
                 ...base,
