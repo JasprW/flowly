@@ -1579,4 +1579,5 @@ Phase 2 spec: [PHASE-02-SPEC.md](PHASE-02-SPEC.md). Three current-card tools; au
   - 交付所在回合没结束时同样最多等 15 秒判断 `byUser`。
   - 自动评审第 1 轮返工：被跳过的卡留在 In review，Auto status 关闭时人发消息也不移动它，agent 再交付是 In review → In review，原来不入队。改为最近一次评审 Failed 且其后有 `review_skipped` 时，状态不变的 `in_review` 写入也算交付（`skippedDeliveryPending`）。补回归单测（去掉时失败）。
   - 自动评审第 2 轮返工：这种 In review 里的再次交付原来会拒绝 `worktree`（和 `disputes`），也跳过 PR worktree 探测。改为与其它交付同一套判断（`delivered`）。补 worktree 卡回归单测：人介入后带 `worktree` 在 In review 里交付，在 worktree 里从 round 1 评审；普通的状态不变写入仍拒绝 `worktree`（改回旧判断时失败）。
+  - 推送后自动评审返工：Blocked 泳道关闭时的 R2 和旧版上限留下的卡也停在 In review，却没有 `review_skipped`，原地再交付不入队。条件改为“在 In review 且最近一次评审 Failed”（`failedInReview`），跳过还是从 round 1 评审由评审服务判断。补单测（去掉时失败）。
 - 导览与提示：不改。用户看到的变化只是长任务不再停评审，以及历史里多一种事件。遥测：不加字段。

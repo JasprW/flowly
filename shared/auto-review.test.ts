@@ -17,7 +17,7 @@ import {
   reworkMessage,
   roundAwaitsTurnEnd,
   roundsUsedUp,
-  skippedDeliveryPending,
+  failedInReview,
   sameFinding,
   shouldDemote,
   splitCommand,
@@ -102,13 +102,11 @@ test("rework rounds are used up after a failed review until a person steps in; t
   for (const state of ["passed", "rework", "needs_user", "unavailable", "cancelled", "running"] as const) expect(roundsUsedUp([], "t", review(state))).toBe(false);
   expect(roundsUsedUp([], "t", undefined)).toBe(false);
   expect(continuesRound([], "t", prev)).toBe(false);
-  // A skipped delivery after the failed review, while the card is in In review, makes the next same-status delivery count.
-  const skipped = event("review_skipped", "2026-10-28T00:02:00.000Z");
-  expect(skippedDeliveryPending([skipped], { id: "t", status: "in_review", review: prev })).toBe(true);
-  expect(skippedDeliveryPending([], { id: "t", status: "in_review", review: prev })).toBe(false);
-  expect(skippedDeliveryPending([skipped], { id: "t", status: "blocked", review: prev })).toBe(false);
-  expect(skippedDeliveryPending([skipped], { id: "t", status: "in_review", review: review("passed") })).toBe(false);
-  expect(skippedDeliveryPending([event("review_skipped", "2026-10-27T00:00:00.000Z")], { id: "t", status: "in_review", review: prev })).toBe(false);
+  // A failed review that left the card in In review (skipped delivery, Blocked lane off, old cap) makes a same-status delivery count.
+  expect(failedInReview({ status: "in_review", review: prev })).toBe(true);
+  expect(failedInReview({ status: "blocked", review: prev })).toBe(false);
+  expect(failedInReview({ status: "in_review", review: review("passed") })).toBe(false);
+  expect(failedInReview({ status: "in_review", review: undefined })).toBe(false);
 });
 
 test("the card shows a review only where that review left it", () => {

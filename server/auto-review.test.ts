@@ -2672,6 +2672,29 @@ test("rounds used up: the skipped card stays in In review (Auto status off); del
   expect(board.tasks[0]!.review).toMatchObject({ state: "passed", startedAt: passed });
 });
 
+test("rounds used up with the Blocked lane off: the failed card stays in In review with no skipped delivery; delivering it again there is skipped, then reviewed from round 1 once a person stepped in (§3.3)", async () => {
+  const x = await setup({ exits: { "npm test": 1 }, maxRounds: 0, lanes: projectLanes(null).map((l) => (l.status === "blocked" ? { ...l, enabled: false } : l)) });
+  // A count left by the old per-card cap is ignored here too.
+  await x.store.mutate((b) => {
+    b.tasks[0]!.reviewCount = 10;
+  });
+  let board = await x.deliver("development");
+  expect(board.tasks[0]).toMatchObject({ status: "in_review", review: { state: "failed", round: 1 } });
+  expect(board.events.some((e) => e.action === "review_skipped")).toBe(false);
+  const first = board.tasks[0]!.review!.startedAt;
+  const runs = x.runs.length;
+  board = await x.deliver();
+  expect(board.tasks[0]!.review).toMatchObject({ state: "failed", startedAt: first });
+  expect(board.events.at(-1)).toMatchObject({ action: "review_skipped" });
+  expect(x.runs).toHaveLength(runs);
+  await x.turnStarted();
+  await x.turnEnded(true);
+  board = await x.deliver();
+  expect(board.tasks[0]).toMatchObject({ status: "in_review", review: { state: "failed", round: 1 } });
+  expect(board.tasks[0]!.review!.startedAt).not.toBe(first);
+  expect(x.runs.length).toBeGreaterThan(runs);
+});
+
 test("rounds used up: a person's status change also gives a new budget; maxRounds 0 (§3.3)", async () => {
   const x = await setup({ exits: { "npm test": 1 }, maxRounds: 0 });
   let board = await x.deliver("development");

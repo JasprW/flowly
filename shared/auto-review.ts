@@ -117,15 +117,13 @@ export function roundsUsedUp(events: readonly BoardEvent[], taskId: string, prev
 }
 
 /**
- * An agent's delivery was skipped because the rework rounds were used up (§3.3), and the card is still in In review with
- * that failed result: a later delivery while it stays in In review (Auto status off, so no person's message moved it
- * out) is a delivery too, and is reviewed once a person has stepped in.
+ * The card is in In review and its last review failed (§3.3): it stays there when its delivery was skipped (rounds used
+ * up), when the Blocked lane is off, or under the old per-card cap. With Auto status off a person's message does not move
+ * it out, so the agent delivering it again in In review is a delivery too; the review then decides whether it is skipped
+ * or reviewed from round 1.
  */
-export function skippedDeliveryPending(events: readonly BoardEvent[], task: Pick<Task, "id" | "status" | "review">): boolean {
-  const review = task.review;
-  if (task.status !== "in_review" || review?.state !== "failed" || !review.finishedAt) return false;
-  const at = review.finishedAt;
-  return events.some((e) => e.taskId === task.id && e.action === reviewSkippedAction && e.at >= at);
+export function failedInReview(task: Pick<Task, "status" | "review">): boolean {
+  return task.status === "in_review" && task.review?.state === "failed";
 }
 
 /**

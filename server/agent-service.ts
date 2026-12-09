@@ -25,7 +25,7 @@ import { projectScripts } from "./workflow-insights";
 import { mergeWorkpad, plansOf, workpadEnabled, workpadNote, workpadOf, workpadUpdatedAction } from "../shared/workpad";
 import { deliveryReminders, outputsReminder, type DeliveryCall } from "./reminders";
 import { DeliveryGate } from "./delivery-gate";
-import { autoReviewOf, autoReviewRuns, findingText, reviewContext, skippedDeliveryPending } from "../shared/auto-review";
+import { autoReviewOf, autoReviewRuns, findingText, reviewContext, failedInReview } from "../shared/auto-review";
 import { prWorktree, resolveWorktree } from "./review-worktree";
 import type { DeliveredReview } from "./auto-review";
 import { setupContext, setupIncompleteMessage, setupMissing, setupReminder, type SetupItem } from "../shared/card-setup";
@@ -571,9 +571,9 @@ export class AgentService {
       autoReviewRuns(resources.project)
     ) {
       const board = await this.store.read();
-      // A delivery: into In review, or again in In review after a skipped one (§3.3).
+      // A delivery: into In review, or again in In review after a failed review (§3.3).
       const live = board.tasks.find((t) => t.id === resources.task.id) ?? resources.task;
-      const delivering = live.status !== "in_review" || skippedDeliveryPending(board.events, live);
+      const delivering = live.status !== "in_review" || failedInReview(live);
       if (delivering && !board.agentReceipts.some((r) => r.key === key)) {
         const links = [
           ...(outputs || []).map((o) => o.target),
@@ -730,9 +730,9 @@ export class AgentService {
           "INVALID_INPUT",
           "A moveTo=\"done\" move is only offered together with a delivery to In review (status in_review). Leave it out, or deliver first.",
         );
-      // A delivery moves the card into In review, or delivers it again there after a skipped one (§3.3); a named worktree
+      // A delivery moves the card into In review, or delivers it again there after a failed review (§3.3); a named worktree
       // and disputed findings (GUARDRAILS-SPEC §6.1, B7) ride on it, checked before anything is written.
-      const delivered = next === "in_review" && (next !== previous || (action === "status" && skippedDeliveryPending(board.events, task)));
+      const delivered = next === "in_review" && (next !== previous || (action === "status" && failedInReview(task)));
       if (worktree && !delivered)
         throw new ToolError("INVALID_INPUT", "worktree is only valid when you deliver the card to In review (status in_review).");
       if (disputes?.length) {
