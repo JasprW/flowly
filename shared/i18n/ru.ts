@@ -19,6 +19,7 @@ const catalog: Catalog = {
   "Skipped": "Пропущено",
   "Started the auto review": "Начал автоматическую проверку",
   "Finished the auto review": "Завершил автоматическую проверку",
+  "Skipped the auto review": "Пропустил автоматическую проверку",
   "Auto review": "Автоматическая проверка",
   "Max rework rounds": "Макс. число доработок",
   "Waiting for review": "Ожидает проверки",

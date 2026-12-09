@@ -1569,3 +1569,14 @@ Phase 2 spec: [PHASE-02-SPEC.md](PHASE-02-SPEC.md). Three current-card tools; au
 - 当前模型依次取 composer `agent.model`、`runtimeInfo.model`、保存的 `model`，都为空时取 provider 的默认模型（`currentModel`），再按 id、alias 匹配（`findModel`）；用默认模型的 session 也有打勾项，点当前模型只关菜单（自动审查返工 1）。桌面和手机都是浮层菜单（`inline={false}`）。没有新文案（复用 `Model: {modelLabel}`）、没有新 tip（与原生 composer 一致的补齐，不构成值得单独介绍的时刻）、没有新 telemetry 字段。
 - 自动审查返工（第二轮）：浮层原先固定最高 360、向上展开，窗口矮或手机键盘弹起时顶部几项落到可视区外。改为按 chip 上沿到 session 面板上沿的剩余高度限制（`upwardMenuHeight`，上限 420、下限 48），打开时及键盘/窗口变化时重新测量；Reasoning、Permissions 浮层同样适用。第三轮：重测改为等键盘抬升动画结束（跟随 `useKeyboardInset` 的稳定 `inset`），不再在 `keyboardDidShow` 时测；放不下一行时收起键盘让 composer 回落，而不是用 48 的下限把浮层顶出面板。没有改成面板内行内菜单：放不下一行只发生在键盘把 composer 抬到面板顶部附近时，行内菜单在同一块键盘上方同样没有空间。第四轮：最低高度按一条完整选项加内边距和边框算（手机 54、桌面 50），页脚移进滚动区；测量满足最低高度前浮层不显示，放不下时收起键盘并保持隐藏，回落后重测再展开；没有键盘可收时退回行内列表。第五轮：最低高度改按选项可能渲染的最大高度计算（名称一行加说明最多两行，乘系统字号缩放，缩放为 1 时 69），Label 的行高公式抽到 `textLineHeight` 共用，补了两行说明的临界测试。第六轮：每行按像素向上取整后再相加（Android 逐行取整，1.15 倍字号、3 倍密度时需要 232 px），补了该临界用例。第七轮（e231c43 之后的返工 1）：浮层原来是 chip 包装视图里的绝对定位子视图，整体在 chip 行之外，Android 只把触摸分发给父视图范围内的子视图，浮层里的滑动会被截断。改为 `useComposerChips` 返回 chip 行和浮层层，浮层画在 session 面板根容器里，按 chip 测得的窗口位置定位（`upwardMenuAnchor`），靠右的 chip 浮层左移保持在面板内。
 - 检查与未运行项见 [verification](verification/sidebar-model-switch-2026-12-02/REPORT.md)。
+
+## 2026-12-08 Auto review：去掉每卡总上限，返工预算按人介入计（卡片 b97151d8）
+
+- 起因：Admin+SMITH 项目的“多场景接入”卡 12-03、12-04 两段有人参与的工作共评审 10 次，撞上每卡总上限（D22，实现者自定的数值）进了 Blocked；12-08 人又带它走了一轮设计、开发、测试，4 次交付都没有自动评审。
+- 改动（AUTO-REVIEW-SPEC §3.3、§8.2、D22、§13.4）：
+  - 删除每卡 10 次总上限，`task.reviewCount` 读入时忽略、不再写入，交付结果不再带上限 notice。
+  - 返工用完（上一次评审 Failed）且之后人没有介入（人改状态、Rerun、确认 `byUser` 的回合结束）时，agent 的交付不启动评审：不跑命令、不建会话，卡片留在 In review 并保留 Review failed，记 `review_skipped` 事件（抽屉历史显示 “Skipped the auto review”）。人介入后从 round 1 重新评审。原来 Failed 之后任何交付都从 round 1 开始，后台唤醒的交付也能拿到一整轮新返工，这个口子以前只靠总上限挡住。
+  - 交付所在回合没结束时同样最多等 15 秒判断 `byUser`。
+  - 自动评审第 1 轮返工：被跳过的卡留在 In review，Auto status 关闭时人发消息也不移动它，agent 再交付是 In review → In review，原来不入队。改为最近一次评审 Failed 且其后有 `review_skipped` 时，状态不变的 `in_review` 写入也算交付（`skippedDeliveryPending`）。补回归单测（去掉时失败）。
+  - 自动评审第 2 轮返工：这种 In review 里的再次交付原来会拒绝 `worktree`（和 `disputes`），也跳过 PR worktree 探测。改为与其它交付同一套判断（`delivered`）。补 worktree 卡回归单测：人介入后带 `worktree` 在 In review 里交付，在 worktree 里从 round 1 评审；普通的状态不变写入仍拒绝 `worktree`（改回旧判断时失败）。
+- 导览与提示：不改。用户看到的变化只是长任务不再停评审，以及历史里多一种事件。遥测：不加字段。

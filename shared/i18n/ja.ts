@@ -19,6 +19,7 @@ const catalog: Catalog = {
   "Skipped": "スキップ",
   "Started the auto review": "自動レビューを開始しました",
   "Finished the auto review": "自動レビューを完了しました",
+  "Skipped the auto review": "自動レビューをスキップしました",
   "Auto review": "自動レビュー",
   "Max rework rounds": "手直しの最大回数",
   "Waiting for review": "レビュー待ち",

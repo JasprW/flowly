@@ -25,7 +25,7 @@ import { projectScripts } from "./workflow-insights";
 import { mergeWorkpad, plansOf, workpadEnabled, workpadNote, workpadOf, workpadUpdatedAction } from "../shared/workpad";
 import { deliveryReminders, outputsReminder, type DeliveryCall } from "./reminders";
 import { DeliveryGate } from "./delivery-gate";
-import { autoReviewOf, autoReviewRuns, findingText, reviewCapNotice, reviewCapReached, reviewContext } from "../shared/auto-review";
+import { autoReviewOf, autoReviewRuns, findingText, reviewContext, skippedDeliveryPending } from "../shared/auto-review";
 import { prWorktree, resolveWorktree } from "./review-worktree";
 import type { DeliveredReview } from "./auto-review";
 import { setupContext, setupIncompleteMessage, setupMissing, setupReminder, type SetupItem } from "../shared/card-setup";
@@ -567,12 +567,14 @@ export class AgentService {
       !namedWorktree &&
       action === "status" &&
       (input as StatusInput).status === "in_review" &&
-      resources.task.status !== "in_review" &&
       resources.workspace.workspaceKind !== "worktree" &&
       autoReviewRuns(resources.project)
     ) {
       const board = await this.store.read();
-      if (!board.agentReceipts.some((r) => r.key === key)) {
+      // A delivery: into In review, or again in In review after a skipped one (§3.3).
+      const live = board.tasks.find((t) => t.id === resources.task.id) ?? resources.task;
+      const delivering = live.status !== "in_review" || skippedDeliveryPending(board.events, live);
+      if (delivering && !board.agentReceipts.some((r) => r.key === key)) {
         const links = [
           ...(outputs || []).map((o) => o.target),
           ...board.artifacts.filter((a) => a.taskId === resources.task.id && a.role === "output").map((a) => a.target),
@@ -728,11 +730,13 @@ export class AgentService {
           "INVALID_INPUT",
           "A moveTo=\"done\" move is only offered together with a delivery to In review (status in_review). Leave it out, or deliver first.",
         );
-      // Disputed findings ride on a delivery (GUARDRAILS-SPEC §6.1, B7): checked before anything is written.
-      if (worktree && (next !== "in_review" || next === previous))
+      // A delivery moves the card into In review, or delivers it again there after a skipped one (§3.3); a named worktree
+      // and disputed findings (GUARDRAILS-SPEC §6.1, B7) ride on it, checked before anything is written.
+      const delivered = next === "in_review" && (next !== previous || (action === "status" && skippedDeliveryPending(board.events, task)));
+      if (worktree && !delivered)
         throw new ToolError("INVALID_INPUT", "worktree is only valid when you deliver the card to In review (status in_review).");
       if (disputes?.length) {
-        if (next !== "in_review" || next === previous)
+        if (!delivered)
           throw new ToolError("INVALID_INPUT", "disputes is only valid when you deliver the card to In review (status in_review).");
         task.disputes = disputedFindings(task, disputes, new Date(this.clock()).toISOString());
       }
@@ -943,9 +947,7 @@ export class AgentService {
               ...(worktree ? { worktree } : {}),
             }));
       // An agent delivery starts the project's automatic review once this write commits (AUTO-REVIEW-SPEC §3.1).
-      // Past the per-card cap no automatic review starts; the agent is told so (§3.3).
-      if (next === "in_review" && next !== previous && autoReviewRuns(project) && this.onDelivered && reviewCapReached(task)) notice = [notice, reviewCapNotice].filter(Boolean).join("\n");
-      else if (next === "in_review" && next !== previous && autoReviewRuns(project) && this.onDelivered) {
+      if (delivered && autoReviewRuns(project) && this.onDelivered) {
         review = { taskId: task.id, projectId: project.id, eventId: event.id, agentId: identity.agentId, from: previous, ...(worktree ? { worktree } : {}) };
         // From now until that review starts, the card shows it is waiting, not the previous result (§3.1).
         task.reviewWaiting = { eventId: event.id, agentId: identity.agentId, from: previous, since: event.at, ...(worktree ? { worktree } : {}) };

@@ -4,7 +4,6 @@ import {
   autoReviewRuns,
   continuesRound,
   conversationForReview,
-  countsTowardCap,
   diffPaths,
   unquoteGitPath,
   demotionFinding,
@@ -17,6 +16,8 @@ import {
   reviewVerdict,
   reworkMessage,
   roundAwaitsTurnEnd,
+  roundsUsedUp,
+  skippedDeliveryPending,
   sameFinding,
   shouldDemote,
   splitCommand,
@@ -80,6 +81,34 @@ test("a delivery continues the round unless a person moved the card or a turn a 
   expect(continuesRound([event("status_changed", "2026-10-27T00:00:00.000Z", { actor: "human" })], "t", prev)).toBe(true);
   for (const state of ["passed", "failed", "unavailable", "cancelled", "running"] as const) expect(continuesRound([], "t", review(state))).toBe(false);
   expect(continuesRound([], "t", undefined)).toBe(false);
+});
+
+test("rework rounds are used up after a failed review until a person steps in; there is no rework turn to skip (§3.3)", () => {
+  const prev = review("failed");
+  const started = (at: string, agentId = "a") => event("agent.turn_started", at, { agentId });
+  const ended = (at: string, byUser: boolean | undefined, agentId = "a") => event("agent.turn_ended", at, { agentId, ...(byUser === undefined ? {} : { byUser }) });
+  expect(roundsUsedUp([], "t", prev)).toBe(true);
+  // A background wake-up or a turn of unknown origin is not a person.
+  expect(roundsUsedUp([started("2026-10-28T00:02:00.000Z"), ended("2026-10-28T00:02:30.000Z", false)], "t", prev)).toBe(true);
+  expect(roundsUsedUp([started("2026-10-28T00:02:00.000Z"), ended("2026-10-28T00:02:30.000Z", undefined)], "t", prev)).toBe(true);
+  // No rework message went out, so the delivering session's first turn a person started counts.
+  expect(roundsUsedUp([started("2026-10-28T00:02:00.000Z"), ended("2026-10-28T00:02:30.000Z", true)], "t", prev)).toBe(false);
+  expect(roundsUsedUp([event("status_changed", "2026-10-28T00:02:00.000Z", { actor: "human" })], "t", prev)).toBe(false);
+  // A turn a person may have started is still open: wait for its end.
+  expect(roundAwaitsTurnEnd([started("2026-10-28T00:02:00.000Z")], "t", prev)).toBe(true);
+  expect(roundAwaitsTurnEnd([started("2026-10-28T00:02:00.000Z"), event("status_changed", "2026-10-28T00:02:10.000Z", { actor: "human" })], "t", prev)).toBe(false);
+  // Before the review finished does not count; other results are not used up.
+  expect(roundsUsedUp([event("status_changed", "2026-10-27T00:00:00.000Z", { actor: "human" })], "t", prev)).toBe(true);
+  for (const state of ["passed", "rework", "needs_user", "unavailable", "cancelled", "running"] as const) expect(roundsUsedUp([], "t", review(state))).toBe(false);
+  expect(roundsUsedUp([], "t", undefined)).toBe(false);
+  expect(continuesRound([], "t", prev)).toBe(false);
+  // A skipped delivery after the failed review, while the card is in In review, makes the next same-status delivery count.
+  const skipped = event("review_skipped", "2026-10-28T00:02:00.000Z");
+  expect(skippedDeliveryPending([skipped], { id: "t", status: "in_review", review: prev })).toBe(true);
+  expect(skippedDeliveryPending([], { id: "t", status: "in_review", review: prev })).toBe(false);
+  expect(skippedDeliveryPending([skipped], { id: "t", status: "blocked", review: prev })).toBe(false);
+  expect(skippedDeliveryPending([skipped], { id: "t", status: "in_review", review: review("passed") })).toBe(false);
+  expect(skippedDeliveryPending([event("review_skipped", "2026-10-27T00:00:00.000Z")], { id: "t", status: "in_review", review: prev })).toBe(false);
 });
 
 test("the card shows a review only where that review left it", () => {
@@ -308,8 +337,6 @@ test("Review needs you shows in In review, calls Attention until a person acts, 
   expect(reviewSignal({ status: "in_review", review: task.review, archivedAt: null })).toBeNull();
   const moved = { review: { ...r } };
   expect(markReviewHandled(moved, { actor: "human", action: "status_changed" }, "2026-10-28T00:05:00.000Z")).toBe(true);
-  expect(["passed", "rework", "failed", "needs_user"].every((s) => countsTowardCap(s as Review["state"]))).toBe(true);
-  expect(["cancelled", "unavailable", "running"].some((s) => countsTowardCap(s as Review["state"]))).toBe(false);
 });
 
 test("a person moving the card away or archiving it cancels the running review in that write; A1 does not; a person's move drops a held result (§3.2)", () => {

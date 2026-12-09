@@ -17,6 +17,11 @@ export const reworkRule = "R1";
 export const reviewFailedRule = "R2";
 export const reviewStartedAction = "review_started";
 export const reviewFinishedAction = "review_finished";
+/** An agent's delivery that was not reviewed because the rework rounds are used up (§3.3). */
+export const reviewSkippedAction = "review_skipped";
+/** The note on that event, and what the card's history shows. */
+export const roundsUsedUpNote = (maxRounds: number) =>
+  `Auto review skipped: the ${maxRounds} rework round${maxRounds === 1 ? " was" : "s were"} used up and no person has stepped in since`;
 export const defaultCheckTimeoutSec = 600;
 
 /** A project's review settings (GUARDRAILS-SPEC §8): the switch and the rework rounds. What is checked lives in its guardrails. */
@@ -57,14 +62,16 @@ export function reworkStage(events: readonly BoardEvent[], task: Pick<Task, "id"
 }
 
 /**
- * The turns on the card since the previous rework review finished (§3.3, 2026-11-26): whether one a person started has
- * ended (`reset`), and whether one that is not the rework turn is still open, its starter unknown (`open`). A turn
- * counts as a person's only when its `agent.turn_ended` says `byUser: true`: a background wake-up (`false`) and a turn of
- * unknown origin (missing) do not reset; the rework turn (the delivering session's first turn after the review) never counts. Only turns that started after the review count.
+ * The turns on the card since the previous review finished (§3.3, 2026-11-26): whether one a person started has ended
+ * (`reset`), and whether one that is not the rework turn is still open, its starter unknown (`open`). A turn counts as a
+ * person's only when its `agent.turn_ended` says `byUser: true`: a background wake-up (`false`) and a turn of unknown
+ * origin (missing) do not reset. After a rework review its rework turn (the delivering session's first turn after the
+ * review) never counts; after a failed review no message was sent, so there is none. Only turns that started after the
+ * review count.
  */
-function turnsSinceRework(events: readonly BoardEvent[], taskId: string, previous: Review & { finishedAt: string }) {
+function turnsSinceReview(events: readonly BoardEvent[], taskId: string, previous: Review & { finishedAt: string }) {
   const open = new Map<string, "rework" | "other">();
-  let reworkStarted = false;
+  let reworkStarted = previous.state !== "rework";
   let reset = false;
   for (const e of events) {
     if (e.taskId !== taskId || e.at <= previous.finishedAt || !e.agentId) continue;
@@ -81,15 +88,44 @@ function turnsSinceRework(events: readonly BoardEvent[], taskId: string, previou
   return { reset, open: [...open.values()].includes("other") };
 }
 
+/** The previous review decides what the next delivery's round is: it asked for rework, or it used up the rework rounds. */
+const roundDecider = (previous: Review | undefined): previous is Review & { finishedAt: string } =>
+  (previous?.state === "rework" || previous?.state === "failed") && !!previous.finishedAt;
+
+/** A person stepped in since the previous review (§3.3): changed the card's status, or a turn they started ended on it. */
+function personSince(events: readonly BoardEvent[], taskId: string, previous: Review & { finishedAt: string }): boolean {
+  const at = previous.finishedAt;
+  if (events.some((e) => e.taskId === taskId && e.at > at && e.actor === "human" && e.action === "status_changed")) return true;
+  return turnsSinceReview(events, taskId, previous).reset;
+}
+
 /**
  * Whether a new delivery continues the previous review's rework round (§3.3): it asked for rework, and since then no
- * person changed the card's status and no turn a person started ended on the card (`turnsSinceRework`).
+ * person changed the card's status and no turn a person started ended on the card.
  */
 export function continuesRound(events: readonly BoardEvent[], taskId: string, previous: Review | undefined): boolean {
-  if (previous?.state !== "rework" || !previous.finishedAt) return false;
-  const at = previous.finishedAt;
-  if (events.some((e) => e.taskId === taskId && e.at > at && e.actor === "human" && e.action === "status_changed")) return false;
-  return !turnsSinceRework(events, taskId, { ...previous, finishedAt: at }).reset;
+  return roundDecider(previous) && previous.state === "rework" && !personSince(events, taskId, previous);
+}
+
+/**
+ * The rework rounds are used up (§3.3, 2026-12-08): the previous review failed after its last rework round and no person
+ * has stepped in since, so an agent's delivery starts no automatic review. A person's message, status change or Rerun
+ * gives the card a full set of rounds again; there is no limit on a card's reviews overall.
+ */
+export function roundsUsedUp(events: readonly BoardEvent[], taskId: string, previous: Review | undefined): boolean {
+  return roundDecider(previous) && previous.state === "failed" && !personSince(events, taskId, previous);
+}
+
+/**
+ * An agent's delivery was skipped because the rework rounds were used up (§3.3), and the card is still in In review with
+ * that failed result: a later delivery while it stays in In review (Auto status off, so no person's message moved it
+ * out) is a delivery too, and is reviewed once a person has stepped in.
+ */
+export function skippedDeliveryPending(events: readonly BoardEvent[], task: Pick<Task, "id" | "status" | "review">): boolean {
+  const review = task.review;
+  if (task.status !== "in_review" || review?.state !== "failed" || !review.finishedAt) return false;
+  const at = review.finishedAt;
+  return events.some((e) => e.taskId === task.id && e.action === reviewSkippedAction && e.at >= at);
 }
 
 /**
@@ -97,19 +133,11 @@ export function continuesRound(events: readonly BoardEvent[], taskId: string, pr
  * the delivering turn's end to be recorded before it counts.
  */
 export function roundAwaitsTurnEnd(events: readonly BoardEvent[], taskId: string, previous: Review | undefined): boolean {
-  if (previous?.state !== "rework" || !previous.finishedAt) return false;
-  const scan = turnsSinceRework(events, taskId, { ...previous, finishedAt: previous.finishedAt });
+  if (!roundDecider(previous)) return false;
+  if (events.some((e) => e.taskId === taskId && e.at > previous.finishedAt && e.actor === "human" && e.action === "status_changed")) return false;
+  const scan = turnsSinceReview(events, taskId, previous);
   return !scan.reset && scan.open;
 }
-
-/** Reviews of one card that judged something before automatic rework stops (§3.3). */
-export const reviewCapPerCard = 10;
-/** The card reached the per-card cap (§3.3): an agent's delivery starts no automatic review; a person's Rerun still does. */
-export const reviewCapReached = (task: Pick<Task, "reviewCount">) => (task.reviewCount ?? 0) >= reviewCapPerCard;
-/** What the delivering agent is told when the cap kept its delivery from being reviewed (§3.3). */
-export const reviewCapNotice = `This card reached ${reviewCapPerCard} reviews, so no automatic review runs; a person decides the next step.`;
-/** The review counts toward the card's cap (§3.3): it judged something. Cancelled and unavailable do not. */
-export const countsTowardCap = (state: Review["state"]) => state === "passed" || state === "rework" || state === "failed" || state === "needs_user";
 
 /** An agent delivered the card and its review has not started yet (§3.1): the previous review is out of date. */
 export const reviewWaiting = (task: Pick<Task, "status" | "reviewWaiting" | "archivedAt">) =>
