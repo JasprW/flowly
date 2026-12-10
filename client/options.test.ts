@@ -1,5 +1,12 @@
 import { expect, test } from "vitest";
-import { currentModel, filterOptions, findModel, modelOptions, providerOptions } from "./options";
+import { currentModel, filterOptions, findModel, modelOptions, providerOptions, summaryModelLabel } from "./options";
+
+test("summary model labels distinguish matching models across providers", () => {
+  expect(summaryModelLabel("claude/claude-haiku-5-5")).toBe("Haiku 5.5 · claude");
+  expect(summaryModelLabel("claude-work/claude-haiku-5-5")).toBe("Haiku 5.5 · claude-work");
+  expect(summaryModelLabel("relay/anthropic/haiku", "Haiku")).toBe("Haiku · relay");
+  expect(summaryModelLabel("claude-haiku-5-5")).toBe("Haiku 5.5");
+});
 
 test("filter matches label, detail and id case-insensitively", () => {
   const options = [
