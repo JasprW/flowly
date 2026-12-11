@@ -30,6 +30,8 @@ There is no write-on-read migration. New UI edits write `summaryModels` and clea
 
 Show numbered model rows with provider identity and accessible Move up/Move down/Remove controls. Narrow layouts wrap action buttons as needed. Add model opens provider/model selectors inline using existing motion primitives. A model is appended only when selected, and already-selected models cannot be added again. Restore defaults is one action. Explain that models are tried top to bottom, and a fallback sends the same conversation to that model's provider. Cost estimates describe the first candidate, not guaranteed total fallback cost.
 
+Display `model name · provider ID` in saved rows, their action labels, and Add model's model choices. Use the ID so providers with the same display name stay distinguishable and saved entries still identify their provider when it is offline or absent from the catalog. A legacy value without a provider separator retains its existing display. The labels do not affect the stored identifiers or fallback order.
+
 Update the shared welcome-tour control, README highlights and onboarding spec. A once-per-host `summary-models` tip appears when a card has a summary, after `ai-language`; Settings → Models or completing the tour marks it seen. The once-per-host tip announces the setting to existing users. A What's new announcement is also prepared in the shared checkout, but its separately developed uncommitted framework is outside this card's PR. All UI text uses t/msg and all nine catalogs.
 
 ## Acceptance and checks
@@ -37,6 +39,7 @@ Update the shared welcome-tour control, README highlights and onboarding spec. A
 - Legacy Auto, legacy explicit model, new default list, custom list/order, unavailable entries and invalid/duplicate/empty lists are covered by shared tests.
 - Card summary tries three configured candidates in order, stops at first success, and records its actual model. Other summary-setting callers use the same runner; their error, persistence and cleanup guarantees remain covered.
 - Add/remove/up/down/reset interactions persist in the real settings UI, including compact layout; unavailable stored models remain manageable and duplicates/final removal are prevented.
+- Two providers offering the same model name have distinct labels in the picker and in saved rows, including after reopening settings and when a saved provider is unavailable.
 - New onboarding tip priority/seen behavior, tour sharing and catalogs pass existing checks.
 - Focused: `npx vitest run shared/summary.test.ts server/summaries.test.ts server/summary-models.test.ts server/session-insights.test.ts server/insights.test.ts server/memory.test.ts client/onboarding-logic.test.ts`.
 - `npm run typecheck`, `npm test`, then `paseo plugin reload flowly`.

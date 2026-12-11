@@ -78,8 +78,8 @@
 - **实现（2026-11-12）**：`client/composer-fill.ts`，规则见 `docs/NATIVE-SESSION-SPEC.md` §6.4。与上文的差异：
   - 只用于原生 session 页的 Next moves timeline 卡片。Flowly 内的建议行填的是 Flowly 自己的输入框（不是 Paseo 的 composer），不变。
   - `NextMove` 只有一段 `prompt`，没有“待补的那段”的标记，所以不选中任何文字，光标放到末尾；要选中需先给建议加占位符契约。
-  - `focus()` 被拒绝时先把输入框恢复成原来的文字，再复制并提示，避免留下用户看不到的改动。
-- **验收**：0.16 宿主上 web 和手机点 Next move 都把文字填进对应 session 的输入框并聚焦，不发送；输入框已有文字时在其后空一行追加，与 `docs/NATIVE-SESSION-SPEC.md` §6.4 现行规则相同；`focus()` 被拒绝时退回复制并提示；0.15 宿主行为不变。
+  - `setPrompt()` 成功后，即使 `focus()` 被拒绝，提示词仍留在对应 session 的草稿里。找不到 composer 或 `setPrompt()` 失败时，退回复制并提示。
+- **验收**：0.16 宿主上 web 和手机点 Next move 都把文字填进对应 session 的输入框，聚焦成功时光标在末尾，不发送；输入框已有文字时在其后空一行追加，与 `docs/NATIVE-SESSION-SPEC.md` §6.4 现行规则相同。聚焦失败时保留已填入的文字，写入失败时复制原始提示词。0.15 宿主继续使用旧路径。
 
 ### 3.4 输入框控件
 

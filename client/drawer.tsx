@@ -1344,6 +1344,7 @@ const activityText: Record<string, string> = localizedLabels({
   idea_removed: msg("Removed the idea"),
   review_started: msg("Started the auto review"),
   review_finished: msg("Finished the auto review"),
+  review_skipped: msg("Skipped the auto review"),
   "agent.turn_started": msg("Started a turn"),
   "agent.turn_ended": msg("Finished a turn"),
 });

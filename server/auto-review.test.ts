@@ -15,6 +15,7 @@ import {
   defaultGit,
   linkedHead,
   linkedRepos,
+  mayOmit,
   linkedReviewDiff,
   linkedShape,
   numstatShape,
@@ -847,8 +848,6 @@ test("a lifecycle write failure does not start a rework turn", async () => {
   await x.reviews.turnEnded("actor", x.paseo, Promise.resolve(false));
   expect(x.sent).toEqual([]);
   expect((await card(x)).review).toMatchObject({ state: "unavailable", reason: "The delivering turn could not be recorded, so the rework message was not sent." });
-  // The rework never went out, so that review does not count toward the card's cap (§3.3).
-  expect((await card(x)).reviewCount ?? 0).toBe(0);
 });
 
 test("a second card keeps waiting while the project's first review runs; reviews remain serial", async () => {
@@ -1168,8 +1167,10 @@ test("a check still disputed needs a new verdict in every rework round; it does 
   board = await x.deliver();
   // Round 3 is incremental and still shows the dispute; the prompt asks for a verdict on it.
   expect(inputs[2]).toMatchObject({ incremental: true });
-  expect(inputs[2]!.checks.find((c) => c.id === "goal")).toMatchObject({ previous: { state: "passed" }, dispute: { reason: "The user changed the request." } });
-  expect(reviewPrompt(inputs[2]!)).toContain("every disputed check needs a verdict");
+  expect(inputs[2]!.checks.find((c) => c.id === "goal")).toMatchObject({ previous: { state: "passed" }, dispute: { reason: "The user changed the request." }, verdict: "required" });
+  // g1 failed in round 2 (not minor), so it is required too.
+  expect(inputs[2]!.checks.find((c) => c.id === "g1")).toMatchObject({ verdict: "required" });
+  expect(reviewPrompt(inputs[2]!)).toMatch(/- id: goal[\s\S]*?verdict: required/);
   // Left out, it does not keep its round 2 pass.
   expect(board.tasks[0]!.review!.items.find((i) => i.id === "goal")).toMatchObject({ state: "unavailable", reason: "The review session gave no verdict for this check." });
   expect(board.tasks[0]!.review!.items.find((i) => i.id === "g1")).toMatchObject({ state: "passed" });
@@ -2138,6 +2139,43 @@ test("a delivery that names a worktree is reviewed there: commands, diff since t
   expect(cwds).toEqual([worktree]);
 }, 20_000);
 
+test("rounds used up on a worktree card: delivering it again in In review with its worktree, after a person stepped in, is reviewed there from round 1 (§3.3, §3.4)", async () => {
+  const cwds: string[] = [];
+  const x = await setup({
+    real: true,
+    maxRounds: 0,
+    run: async (argv, cwd) => (cwds.push(cwd), { exitCode: 1, timedOut: false, ms: 2, output: "fail" }),
+  });
+  const { worktree } = await workspaceWithWorktree(x.a, x.root);
+  let board = await x.deliver("development", { worktree: "feat/wt" });
+  expect(board.tasks[0]!.review).toMatchObject({ state: "failed", round: 1, worktree });
+  const first = board.tasks[0]!.review!.startedAt;
+  const before = cwds.length;
+  // A background wake-up delivers again: skipped, the card stays in In review.
+  await x.turnStarted();
+  await x.turnEnded(false);
+  board = await x.deliver("development", { worktree: "feat/wt" });
+  const ran = cwds.length;
+  expect(board.tasks[0]).toMatchObject({ status: "in_review", review: { state: "failed", startedAt: first } });
+  expect(ran).toBe(before);
+  // A person's message; the agent delivers again from In review, naming its worktree: accepted and reviewed there.
+  await x.turnStarted();
+  await x.turnEnded(true);
+  board = await x.deliver(undefined, { worktree: "feat/wt" });
+  expect(board.events.findLast((e) => e.action === "progress_reported")!.worktree).toBe(worktree);
+  expect(board.tasks[0]!.review).toMatchObject({ state: "failed", round: 1, worktree, shared: false });
+  expect(board.tasks[0]!.review!.startedAt).not.toBe(first);
+  expect(cwds.length).toBeGreaterThan(ran);
+  expect(new Set(cwds)).toEqual(new Set([worktree]));
+  // A same-status write that is not such a delivery still refuses a worktree.
+  const y = await setup({ real: true, run: async () => ({ exitCode: 0, timedOut: false, ms: 2, output: "" }) });
+  await workspaceWithWorktree(y.a, y.root);
+  await y.deliver("development", { worktree: "feat/wt" });
+  expect((await card(y)).review).toMatchObject({ state: "passed" });
+  const ctx = await y.service.get(y.identity);
+  await expect(y.service.write(y.identity, "status", { ...input(ctx, "again"), status: "in_review", nextMoves: [], worktree: "feat/wt" })).rejects.toThrow(/worktree is only valid/);
+}, 20_000);
+
 test("restart recovery keeps the waiting worktree after its delivery event is trimmed; Rerun checks that worktree", async () => {
   const cwds: string[] = [];
   const x = await setup({ real: true, run: async (_argv, cwd) => (cwds.push(cwd), { exitCode: 0, timedOut: false, ms: 1, output: "" }) });
@@ -2259,7 +2297,7 @@ test("needs_user: no rework, the card stays in In review, Attention says what to
   const x = await setup({ llm: verdicts([{ id: "goal", verdict: "needs_user", severity: "major", detail: "Install the build on the phone and confirm the picker opens." }]) });
   const board = await x.deliver("development");
   const task = board.tasks[0]!;
-  expect(task).toMatchObject({ status: "in_review", reviewCount: 1, review: { state: "needs_user", round: 1, reason: "Does what you asked: Install the build on the phone and confirm the picker opens." } });
+  expect(task).toMatchObject({ status: "in_review", review: { state: "needs_user", round: 1, reason: "Does what you asked: Install the build on the phone and confirm the picker opens." } });
   expect(task.review!.items.find((i) => i.id === "goal")).toMatchObject({ state: "needs_user", severity: "major" });
   expect(x.sent).toEqual([]);
   expect(board.events.filter((e) => e.rule === "R1" || e.rule === "R2")).toEqual([]);
@@ -2373,6 +2411,62 @@ test("rework round: a check that was only a minor finding last time and now fail
   const regression = await scenario("src/b.ts");
   expect(regression).toMatchObject({ state: "rework", round: 2 });
   expect(regression.items.find((i) => i.id === "g1")!.severity).toBe("major");
+});
+
+test("which rework checks may be left out: passed or minor in an untouched file; never a failing, disputed, affected or new one (§3.6)", () => {
+  const changed = new Set(["src/b.ts"]);
+  expect(mayOmit({ state: "passed" }, false, changed)).toBe(true);
+  expect(mayOmit({ state: "na" }, false, changed)).toBe(true);
+  expect(mayOmit({ state: "failed", severity: "minor", file: "src/a.ts" }, false, changed)).toBe(true);
+  expect(mayOmit({ state: "needs_user", severity: "minor" }, false, changed)).toBe(true);
+  // Affected: its file changed this round.
+  expect(mayOmit({ state: "failed", severity: "minor", file: "src/b.ts" }, false, changed)).toBe(false);
+  // Did not pass last time, or decided: it must be judged.
+  expect(mayOmit({ state: "failed", severity: "major", file: "src/a.ts" }, false, changed)).toBe(false);
+  expect(mayOmit({ state: "unavailable" }, false, changed)).toBe(false);
+  // Under dispute, even a pass needs a verdict; no previous result (a guideline that came into scope since) is required.
+  expect(mayOmit({ state: "passed" }, true, changed)).toBe(false);
+  expect(mayOmit(undefined, false, changed)).toBe(false);
+});
+
+test("rework round: a check that was only minor and is left out keeps its minor result, so fixing the only blocking problem passes; a disputed one left out is unavailable (§3.6, E1)", async () => {
+  const scenario = async (extra: Record<string, unknown> = {}, changed = ["src/b.ts"]) => {
+    let round = 0;
+    const seen: LlmReviewInput[] = [];
+    const llm: LlmReview = async (input) => {
+      seen.push(input);
+      round++;
+      if (round === 1)
+        return { model: "m", verdicts: [{ id: "goal", verdict: "fail", severity: "blocker", detail: "The Rerun button is missing.", file: "src/b.ts" }, { id: "g1", verdict: "fail", severity: "minor", detail: "Old nit in the parser.", file: "src/a.ts", line: 3 }] };
+      // The reviewer judges only the blocking check and leaves the minor one out.
+      return { model: "m", verdicts: [{ id: "goal", verdict: "pass", detail: "Fixed." }] };
+    };
+    const x = await setup({ entries: [guideline("g1", "i18n everywhere")], llm, maxRounds: 3, paths: ["src/a.ts", "src/b.ts"], diffText: () => "diff --git a/src/b.ts b/src/b.ts\n+y" });
+    expect((await x.deliver("development")).tasks[0]!.review).toMatchObject({ state: "rework", round: 1 });
+    await x.turnStarted();
+    await mkdir(join(x.a, "src"), { recursive: true });
+    await writeFile(join(x.a, "src/b.ts"), "this round");
+    for (const f of changed) await writeFile(join(x.a, f), `this round: ${f}`);
+    x.repo.changed = changed;
+    return { review: (await x.deliver(undefined, extra)).tasks[0]!.review!, seen };
+  };
+  const { review, seen } = await scenario();
+  const prompt = reviewPrompt(seen[1]!);
+  expect(prompt).toContain("Each check below says whether its verdict is required or may be left out");
+  // The daemon marks each check: the blocker that failed is required, the untouched minor one may be left out.
+  expect(prompt).toMatch(/- id: goal[\s\S]*?verdict: required[\s\S]*?- id: g1[\s\S]*?verdict: may be left out/);
+  expect(review).toMatchObject({ state: "passed", round: 2 });
+  expect(review.items.find((i) => i.id === "g1")).toMatchObject({ state: "failed", severity: "minor", detail: "Old nit in the parser.", file: "src/a.ts", line: 3, reason: "Minor in the previous round; not judged again." });
+  // A minor check whose file this round changed is affected: marked required, and left out it is unavailable.
+  const affected = await scenario({}, ["src/a.ts", "src/b.ts"]);
+  expect(reviewPrompt(affected.seen[1]!)).toMatch(/- id: g1[\s\S]*?verdict: required/);
+  expect(affected.review.items.find((i) => i.id === "g1")).toMatchObject({ state: "unavailable" });
+  expect(affected.review.state).not.toBe("passed");
+  // A disputed check always needs a verdict of its own: left out, it is unavailable.
+  const disputed = await scenario({ disputes: [{ id: "g1", reason: "Not part of this card." }] });
+  expect(reviewPrompt(disputed.seen[1]!)).toMatch(/- id: g1[\s\S]*?verdict: required/);
+  expect(disputed.review.items.find((i) => i.id === "g1")).toMatchObject({ state: "unavailable" });
+  expect(disputed.review.state).not.toBe("passed");
 });
 
 test("rework round after a plugin restart still compares with the previous review's snapshot, read from disk (§3.6)", async () => {
@@ -2516,51 +2610,104 @@ test("changedFrom: a path counts when its content differs from the snapshot; one
   await rm(dir, { recursive: true, force: true });
 });
 
-test("the card's cap: its 10th judged review that fails goes to Blocked without rework; Done clears the count (§3.3)", async () => {
-  const x = await setup({ exits: { "npm test": 1 } });
-  await x.store.mutate((b) => {
-    b.tasks[0]!.reviewCount = 9;
-  });
-  const board = await x.deliver("development");
-  expect(board.tasks[0]).toMatchObject({ status: "blocked", reviewCount: 10, review: { state: "failed", round: 1, reason: "This card reached 10 reviews, so no more automatic rework." } });
-  expect(board.events.filter((e) => e.rule === "R2").at(-1)).toMatchObject({ note: "Auto review stopped after 10 reviews of this card" });
-  expect(x.sent).toEqual([]);
-  const task = await card(x);
-  await x.store.placeTask({ id: "t", revision: task.revision, status: "done", beforeId: null, afterId: null });
-  expect((await card(x)).reviewCount).toBeUndefined();
-  // Cancelled and unavailable reviews do not count.
-  const y = await setup({ exits: { "npm test": "spawn" } });
-  expect((await y.deliver("development")).tasks[0]!.reviewCount).toBeUndefined();
-});
-
-test("the card's cap: past 10 reviews an agent's delivery runs no commands and no review session; a person's Rerun still reviews (§3.3)", async () => {
-  let sessions = 0;
-  const x = await setup({
-    llm: async (input) => {
-      sessions++;
-      return passAll(input, undefined as never);
-    },
-  });
+test("rounds used up: an agent's delivery with no person since is not reviewed; a person's message gives a whole new budget; a card has no review limit (§3.3)", async () => {
+  const x = await setup({ exits: { "npm test": 1 }, maxRounds: 1 });
+  // A count left by the old per-card cap is ignored.
   await x.store.mutate((b) => {
     b.tasks[0]!.reviewCount = 10;
   });
-  let ctx = await x.service.get(x.identity);
-  await x.service.write(x.identity, "status", { ...input(ctx), status: "development" });
-  ctx = await x.service.get(x.identity);
-  const result = (await x.service.write(x.identity, "status", { ...input(ctx, "Delivered"), status: "in_review", nextMoves: [] })) as { notice?: string };
-  await x.reviews.idle();
+  await x.deliver("development");
+  await x.turnStarted();
+  let board = await x.deliver();
+  expect(board.tasks[0]).toMatchObject({ status: "blocked", review: { state: "failed", round: 2 } });
+  const failed = board.tasks[0]!.review!.startedAt;
+  const runs = x.runs.length;
+  // A background task wakes the agent (byUser false) and it delivers again: no commands, no review, the failed result stays.
+  await x.turnStarted();
+  await x.turnEnded(false);
+  board = await x.deliver("development");
+  expect(board.tasks[0]).toMatchObject({ status: "in_review", review: { state: "failed", round: 2, startedAt: failed } });
+  expect(board.tasks[0]!.reviewWaiting).toBeUndefined();
+  expect(x.runs).toHaveLength(runs);
+  expect(x.sent).toHaveLength(1);
+  expect(board.events.at(-1)).toMatchObject({ action: "review_skipped", note: "Auto review skipped: the 1 rework round was used up and no person has stepped in since" });
+  // A person's message: the next delivery is reviewed from round 1 and may be sent back again.
+  await x.turnStarted();
+  await x.turnEnded(true);
+  board = await x.deliver("development");
+  expect(board.tasks[0]).toMatchObject({ status: "development", review: { state: "rework", round: 1 } });
+  expect(x.sent).toHaveLength(2);
+  expect(x.runs.length).toBeGreaterThan(runs);
+});
+
+test("rounds used up: the skipped card stays in In review (Auto status off); delivering it again there is reviewed once a person stepped in (§3.3)", async () => {
+  const x = await setup({ exits: { "npm test": 1 }, maxRounds: 1 });
+  await x.deliver("development");
+  await x.turnStarted();
+  await x.deliver();
+  await x.turnStarted();
+  await x.turnEnded(false);
+  let board = await x.deliver("development");
+  expect(board.tasks[0]).toMatchObject({ status: "in_review", review: { state: "failed", round: 2 } });
+  const runs = x.runs.length;
+  // Still no person: delivering again from In review is skipped again.
+  await x.turnStarted();
+  await x.turnEnded(false);
+  board = await x.deliver();
+  expect(board.tasks[0]).toMatchObject({ status: "in_review", review: { state: "failed", round: 2 } });
+  expect(board.tasks[0]!.reviewWaiting).toBeUndefined();
+  expect(board.events.filter((e) => e.action === "review_skipped")).toHaveLength(2);
+  expect(x.runs).toHaveLength(runs);
+  // A person's message; nothing moves the card out of In review, and the agent delivers from there: round 1.
+  await x.turnStarted();
+  await x.turnEnded(true);
+  board = await x.deliver();
+  expect(board.tasks[0]).toMatchObject({ status: "development", review: { state: "rework", round: 1 } });
+  expect(x.sent).toHaveLength(2);
+  // A card that passed and stays in In review is not reviewed again by a same-status write.
+  const y = await setup();
+  await y.deliver("development");
+  const passed = (await card(y)).review!.startedAt;
+  board = await y.deliver();
+  expect(board.tasks[0]!.review).toMatchObject({ state: "passed", startedAt: passed });
+});
+
+test("rounds used up with the Blocked lane off: the failed card stays in In review with no skipped delivery; delivering it again there is skipped, then reviewed from round 1 once a person stepped in (§3.3)", async () => {
+  const x = await setup({ exits: { "npm test": 1 }, maxRounds: 0, lanes: projectLanes(null).map((l) => (l.status === "blocked" ? { ...l, enabled: false } : l)) });
+  // A count left by the old per-card cap is ignored here too.
+  await x.store.mutate((b) => {
+    b.tasks[0]!.reviewCount = 10;
+  });
+  let board = await x.deliver("development");
+  expect(board.tasks[0]).toMatchObject({ status: "in_review", review: { state: "failed", round: 1 } });
+  expect(board.events.some((e) => e.action === "review_skipped")).toBe(false);
+  const first = board.tasks[0]!.review!.startedAt;
+  const runs = x.runs.length;
+  board = await x.deliver();
+  expect(board.tasks[0]!.review).toMatchObject({ state: "failed", startedAt: first });
+  expect(board.events.at(-1)).toMatchObject({ action: "review_skipped" });
+  expect(x.runs).toHaveLength(runs);
+  await x.turnStarted();
+  await x.turnEnded(true);
+  board = await x.deliver();
+  expect(board.tasks[0]).toMatchObject({ status: "in_review", review: { state: "failed", round: 1 } });
+  expect(board.tasks[0]!.review!.startedAt).not.toBe(first);
+  expect(x.runs.length).toBeGreaterThan(runs);
+});
+
+test("rounds used up: a person's status change also gives a new budget; maxRounds 0 (§3.3)", async () => {
+  const x = await setup({ exits: { "npm test": 1 }, maxRounds: 0 });
+  let board = await x.deliver("development");
+  expect(board.tasks[0]).toMatchObject({ status: "blocked", review: { state: "failed", round: 1 } });
+  const first = board.tasks[0]!.review!.startedAt;
+  board = await x.deliver("development");
+  expect(board.tasks[0]).toMatchObject({ status: "in_review", review: { state: "failed", startedAt: first } });
   const task = await card(x);
-  expect(task).toMatchObject({ status: "in_review", reviewCount: 10 });
-  expect(task.reviewWaiting).toBeUndefined();
-  expect(task.review).toBeUndefined();
-  expect(x.runs).toEqual([]);
-  expect(sessions).toBe(0);
-  expect(result.notice).toContain("This card reached 10 reviews, so no automatic review runs");
-  // The person's Rerun is reviewed.
-  await x.reviews.rerun("t", x.paseo);
-  await x.reviews.idle();
-  expect((await card(x)).review).toMatchObject({ state: "passed" });
-  expect(sessions).toBe(1);
+  await x.store.placeTask({ id: "t", revision: task.revision, status: "development", beforeId: null, afterId: null });
+  board = await x.deliver();
+  expect(board.tasks[0]).toMatchObject({ status: "blocked", review: { state: "failed", round: 1 } });
+  expect(board.tasks[0]!.review!.startedAt).not.toBe(first);
+  expect(x.sent).toEqual([]);
 });
 
 test("card item demotion: the third decisive fail in a row with a different finding stops deciding; it stays observing (§3.6)", async () => {

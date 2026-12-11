@@ -19,6 +19,7 @@ const catalog: Catalog = {
   "Skipped": "已跳过",
   "Started the auto review": "开始了自动验收",
   "Finished the auto review": "完成了自动验收",
+  "Skipped the auto review": "跳过了自动验收",
   "Auto review": "自动验收",
   "Max rework rounds": "最多返工次数",
   "Waiting for review": "等待验收",

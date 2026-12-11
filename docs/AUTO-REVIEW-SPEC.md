@@ -91,7 +91,7 @@ stateDiagram-v2
   1. 退回目标 = 触发这次评审的交付事件的 `from`。它是 Design、Development 或 Test 且泳道开启时回到那里；否则（`from` 是非工作阶段、泳道已关闭、事件已被裁剪）按 `resumeStage()` 的 Blocked 分支取最近的工作阶段；仍没有时用第一个开启的工作阶段。
   2. 同一次写入里改状态（actor=system，`rule: "R1"`，task revision +1），**然后**发返工消息（§5）。状态先离开 In review，新一轮开始时 A1 就不会把卡改到 Development。
   3. 项目关闭 autoStatus 时 R1 照常运行。
-- **Failed（R2）**：返工次数已达 `maxRounds` 仍不通过，不再发消息；卡片移到 Blocked（actor=system，`rule: "R2"`，note “Auto review failed after N rework rounds”），进入 Attention。Blocked 泳道关闭时留在 In review。之后用户在该卡 session 里回复，A1 照常把卡拉回最近的工作阶段；人也可以按 Rerun 重新评审（§3.5）。
+- **Failed（R2）**：返工次数已达 `maxRounds` 仍不通过，不再发消息；卡片移到 Blocked（actor=system，`rule: "R2"`，note “Auto review failed after N rework rounds”），进入 Attention。Blocked 泳道关闭时留在 In review。之后用户在该卡 session 里回复，A1 照常把卡拉回最近的工作阶段；人也可以按 Rerun 重新评审（§3.5）。在人介入之前，agent 的再次交付不启动自动评审（§3.3 返工用完）。
 - **Unavailable**：评审机制本身出错：工作目录不可用、命令起不来或超时、评审 session 失败或输出无法解析、返工 session 已不在、评审进行中 Flowly 重启。卡片不动（R1 之后投递失败时保持退回状态），进入 Attention 并显示原因。不计返工次数。
 - **Needs you（needs_user，2026-11-26）**：没有决定性的不通过（§3.6），但有决定性的 `needs_user` 项：问题要人或外部条件才能解决（要用户决定、要设备或账号、要别的团队、事情已经发生无法重做）。不发返工，卡片留在 In review，不计返工次数；进入 Attention，原因是 “Review needs you”，后面跟要人做的事（各 `needs_user` 项的 detail，见 §9.4）。人改状态、按 Rerun，或人发消息开始的回合结束后消除（§3.5；后台唤醒的回合不算）。人可以 Rerun。
 - Failed、Unavailable 与 Needs you 的 Attention 在人对这张卡有动作后消除（§3.5）。
@@ -103,8 +103,8 @@ stateDiagram-v2
 ### 3.3 返工计数
 
 - `round` 从 1 开始，每次 Rework 后再交付 +1；已返工次数 = `round - 1`。`maxRounds = 2` 表示最多自动返工 2 次、最多评审 3 次；`maxRounds = 0` 表示第一次不通过就进 Blocked。
-- 重置为 1（2026-11-26 起只认人）：上一次评审不是 Rework；上一次评审结束后人改过卡片状态；人按 Rerun；上一次评审结束后，这张卡的 session 里有**人发消息开始的回合**（返工消息开始的那一回合除外）。回合是不是人发起的，看它 `agent.turn_ended` 事件的 `byUser`：Paseo 后台任务唤醒的回合（以 `<task-notification`、`<system-reminder` 等注入文本开始）为 false，不算；读不到 timeline 的回合（`byUser` 缺失）按人算。轮次取决于一个还没记下结束的回合（返工回合以外、上一次评审之后开始的回合，通常就是交付所在的回合）时，评审在开始前等它的 `agent.turn_ended` 写入，最多 15 秒；等不到时按已记下的事件判断（没结束的回合不算）。交付就在返工回合里时不等。
-- **每卡总上限**：一张卡评审过的次数（通过、Rework、Failed、Needs you；不含 Cancelled 与 Unavailable，返工消息没能发出而记为 Unavailable 的那次也退回不计；Rerun 也算）记在 `task.reviewCount`，卡进 Done 或 Cancelled 时清零。达到 10 次后，不通过的评审不再返工，按 R2 处理：移到 Blocked（Blocked 泳道关闭时留在 In review），note “Auto review stopped after 10 reviews of this card”，评审 `reason` “This card reached 10 reviews, so no more automatic rework.”。之后 agent 的交付不再启动自动评审：不跑命令，也不建评审会话。卡片留在 In review，交付结果的 `notice` 写 “This card reached 10 reviews, so no automatic review runs; a person decides the next step.”。人点的 Rerun 照常评审，通过照常通过，不通过也不再返工。下一步由人决定。
+- 重置为 1（2026-11-26 起只认人）：上一次评审不是 Rework；上一次评审结束后人改过卡片状态；人按 Rerun；上一次评审结束后，这张卡的 session 里有**人发消息开始的回合**（返工消息开始的那一回合除外）。回合是不是人发起的，看它 `agent.turn_ended` 事件的 `byUser`：Paseo 后台任务唤醒的回合（以 `<task-notification`、`<system-reminder` 等注入文本开始）为 false，不算；读不到 timeline 的回合（`byUser` 缺失）来源未知，不算，只有确认 `byUser` 为 true 的回合结束才重置（2026-11-27 改，之前按人算）。轮次取决于一个还没记下结束的回合（返工回合以外、上一次评审之后开始的回合，通常就是交付所在的回合）时，评审在开始前等它的 `agent.turn_ended` 写入，最多 15 秒；等不到时按已记下的事件判断（没结束的回合不算）。交付就在返工回合里时不等。
+- **返工用完（2026-12-08，取代每卡总上限）**：上一次评审是 Failed（R2，含 `maxRounds = 0` 时第一次就不通过），且之后**人没有介入**时，agent 的交付不启动自动评审：不跑命令，不建评审会话，卡片留在 In review，保留那次 Failed 的结果（Review failed），交付标记 `reviewWaiting` 在同一次写入里清掉；记一条 `review_skipped` 事件（actor=system，note “Auto review skipped: the N rework rounds were used up and no person has stepped in since”）。人介入指上一次评审结束后：人改过卡片状态；人按 Rerun；或这张卡的 session 里有**人发消息开始的回合**结束（判定同上一条的 `byUser`，只是 Failed 之后没有发返工消息，所以不排除任何回合）。人介入后下一次交付从 round 1 评审，再给一整轮 `maxRounds` 次返工。交付所在回合可能就是人发起的：没结束时同样最多等它 15 秒，等不到按没有介入处理。被跳过的卡留在 In review；项目关闭 Auto status 时人发消息也不会把它移出 In review，所以此后 agent 在 In review 里再次交付（状态不变的 `in_review` 写入）同样算交付并入队评审，按上面的规则决定跳过还是从 round 1 评审；只要卡在 In review 且最近一次评审是 Failed 就如此（交付被跳过、Blocked 泳道关闭时的 R2、旧版每卡上限留下的卡都是这样），其它状态不变的写入照旧不触发评审。这样的再次交付和其它交付一样：可以带 `worktree` 和 `disputes`，没带 `worktree` 时照样按输出里的 PR 找 worktree（§3.4）。一张卡总共评审多少次不再设上限：有人参与的长任务每次介入都拿到新的返工预算；没人看着的循环（后台唤醒交付）在用完 `maxRounds` 后停下，等人处理。旧数据里的 `task.reviewCount` 读入时忽略，不再写入。
 
 ### 3.4 交付指定的 worktree（2026-11-13）
 
@@ -171,7 +171,7 @@ stateDiagram-v2
 
 - 缺 `severity` 的 `fail` 按 `major`（与以前一样会退回）。
 - **决定性**的项 = 参与判定（`gating`）且 `severity` 不是 `minor`。只有决定性的 `failed` 让评审不通过、发返工；`minor` 的 `failed` 照样记在评审记录里（抽屉显示 “Minor”，`get_task.review` 带 `severity`），不进返工消息，不计 Guardrails 的抓到、误判（§6.6 按 `na` 计）。
-- 返工轮（round ≥ 2，读增量 diff 时）：评审只复查上一轮没通过的项，并只找本轮改动引入的**回归**；上一轮没通过、这一轮仍以同样原因不通过的项保持原来的 severity；与本轮改动无关的新问题只能记 `minor`。daemon 确定性地兜底：上一轮通过（`passed` / `na`）或只记了 `minor`（`minor` 的不通过或 `needs_user`，同样不参与判定，2026-11-27 加）的项这一轮判 `fail` 时，引用的 `file` 必须在本轮改动过的路径里，否则降为 `minor`（`reason` “Not caused by this round's changes.”）。上一轮有决定性不通过的项这一轮又判 `fail` 时，如果这是个新问题，也同样降为 `minor`（同一 `reason`，2026-11-27）。新问题要同时满足：引用的 `file` 不在本轮改动过的路径里；上一轮的不通过引用了文件；两条意见不是同一意见。同一意见指：`sameFinding` 成立（同一文件同一行，或用词重合度 ≥ 0.5）；或者两次引用同一个文件，且行号相差不超过 20 行，或任一方没写行号。所以同一个本轮没改的文件里，离上一轮那条较远、说法也不同的旧问题同样降为 `minor`（用户 2026-11-27 决定：为了收敛，接受换一行、换个说法的同一问题偶尔被当成新问题放过）。上一轮没引用文件、或判为同一意见时，保持原来的 severity，避免 agent 没修的问题被换个说法后放过。本轮改动过的路径：先取候选路径，即从上一次评审记下的 HEAD sha 到现在 git 列出的全部路径（`git diff <sha> --name-only -z`），加上未跟踪文件和评审 diff 里出现的路径。linked root 按仓库各算一次，并带仓库前缀；上一次评审之后才链进来的仓库没有上一次的 sha，它的候选取这次评审的完整路径表（与证据核对用的同一份）里这个仓库的全部路径，不从截断后的 diff 里取。候选不受评审 diff 64 KiB 截断的影响。候选中只有内容和上一次评审开始时的快照不同的路径才算本轮改动；快照里没有的路径当时还是上一个提交的内容，所以也算；目录（子模块）读不到提交，总是算。快照是每个路径的内容哈希，与 `fingerprint.content` 同时算。这样，上一轮交付时已有、本轮没动的未提交文件不算本轮改动。本轮改动过的路径在评审开始前算好；有上一次评审的快照时，返工轮提示里列出这些路径（最多 200 条），并说明 diff 里其它文件在上一次交付时就已改过（2026-11-27）；超过 200 条时只列前 200 条，并写明总数、没列出的 diff 文件也可能是本轮改动，不再说其它文件不是本轮的。快照写在插件数据目录的 `review-snapshots/<taskId>.json`（`{ version: 1, startedAt, files: { <路径>: <内容哈希> } }`，原子替换，只给 daemon 用，不进 board，也不发给客户端），每卡只留最近一次评审的；它的 `startedAt` 等于上一次评审的 `startedAt` 时才用，所以插件重启后的返工轮照样按快照判断（2026-11-27）。没有快照（这张卡此前没有评审在工作区算出内容摘要）、文件读不出或格式不对、或 `startedAt` 对不上时，候选全部算本轮改动，不报错；写失败只记日志，评审照常进行：这次运行期间仍用内存里的快照，插件重启后按“没有快照”处理。删卡、移除项目时删掉对应文件；插件启动时删掉已不存在的卡的文件。
+- 返工轮（round ≥ 2，读增量 diff 时）：评审只复查上一轮没通过的项，并只找本轮改动引入的**回归**；上一轮没通过、这一轮仍以同样原因不通过的项保持原来的 severity；与本轮改动无关的新问题只能记 `minor`。评审可以省略上一轮通过、或只记了 `minor` 且没被本轮改动波及（上一轮引用的文件本轮没改）的项；daemon 在提示里给每个检查标明 `verdict: required` 或 `verdict: may be left out`（上一轮没通过、有争议、或上一轮 `minor` 引用的文件本轮改过的为 required，其余为 may be left out；省略的判定与标注同一规则，2026-11-27），评审不必自己推断。省略时 daemon 沿用上一轮的结果（只记 `minor` 的沿用状态、意见和位置，`reason` “Minor in the previous round; not judged again.”，2026-11-27）；仍有争议的项必须给结论，省略时记 `unavailable`；上一轮引用的文件本轮改过的 `minor` 项也必须给结论，省略同样记 `unavailable`。daemon 确定性地兜底：上一轮通过（`passed` / `na`）或只记了 `minor`（`minor` 的不通过或 `needs_user`，同样不参与判定，2026-11-27 加）的项这一轮判 `fail` 时，引用的 `file` 必须在本轮改动过的路径里，否则降为 `minor`（`reason` “Not caused by this round's changes.”）。上一轮有决定性不通过的项这一轮又判 `fail` 时，如果这是个新问题，也同样降为 `minor`（同一 `reason`，2026-11-27）。新问题要同时满足：引用的 `file` 不在本轮改动过的路径里；上一轮的不通过引用了文件；两条意见不是同一意见。同一意见指：`sameFinding` 成立（同一文件同一行，或用词重合度 ≥ 0.5）；或者两次引用同一个文件，且行号相差不超过 20 行，或任一方没写行号。所以同一个本轮没改的文件里，离上一轮那条较远、说法也不同的旧问题同样降为 `minor`（用户 2026-11-27 决定：为了收敛，接受换一行、换个说法的同一问题偶尔被当成新问题放过）。上一轮没引用文件、或判为同一意见时，保持原来的 severity，避免 agent 没修的问题被换个说法后放过。本轮改动过的路径：先取候选路径，即从上一次评审记下的 HEAD sha 到现在 git 列出的全部路径（`git diff <sha> --name-only -z`），加上未跟踪文件和评审 diff 里出现的路径。linked root 按仓库各算一次，并带仓库前缀；上一次评审之后才链进来的仓库没有上一次的 sha，它的候选取这次评审的完整路径表（与证据核对用的同一份）里这个仓库的全部路径，不从截断后的 diff 里取。候选不受评审 diff 64 KiB 截断的影响。候选中只有内容和上一次评审开始时的快照不同的路径才算本轮改动；快照里没有的路径当时还是上一个提交的内容，所以也算；目录（子模块）读不到提交，总是算。快照是每个路径的内容哈希，与 `fingerprint.content` 同时算。这样，上一轮交付时已有、本轮没动的未提交文件不算本轮改动。本轮改动过的路径在评审开始前算好；有上一次评审的快照时，返工轮提示里列出这些路径（最多 200 条），并说明 diff 里其它文件在上一次交付时就已改过（2026-11-27）；超过 200 条时只列前 200 条，并写明总数、没列出的 diff 文件也可能是本轮改动，不再说其它文件不是本轮的。快照写在插件数据目录的 `review-snapshots/<taskId>.json`（`{ version: 1, startedAt, files: { <路径>: <内容哈希> } }`，原子替换，只给 daemon 用，不进 board，也不发给客户端），每卡只留最近一次评审的；它的 `startedAt` 等于上一次评审的 `startedAt` 时才用，所以插件重启后的返工轮照样按快照判断（2026-11-27）。没有快照（这张卡此前没有评审在工作区算出内容摘要）、文件读不出或格式不对、或 `startedAt` 对不上时，候选全部算本轮改动，不报错；写失败只记日志，评审照常进行：这次运行期间仍用内存里的快照，插件重启后按“没有快照”处理。删卡、移除项目时删掉对应文件；插件启动时删掉已不存在的卡的文件。
 
 **needs_user**：评审新增结论 `needs_user`（GUARDRAILS-SPEC §6.3），表示这一项 agent 做不到：要用户决定、要设备或账号、要别的团队、事情已经发生无法重做。`detail` 写人要做什么；没有 `detail` 的 `needs_user` 记为 `na`（`reason: "no detail"`）。不需要 `file` / `quote` 证据。总判定见 §4.5；不通过时返工消息另列这些项，告诉 agent 不要绕过、在交付说明里提一句（GUARDRAILS-SPEC §6.5）。
 
@@ -245,7 +245,7 @@ stateDiagram-v2
 
 ### 4.5 总判定
 
-只看参与判定的项（2026-11-26）：有决定性的 `failed`（§3.6，不是 `minor`）→ 不通过（R1 或 R2，或到每卡上限按 R2，§3.3）；否则有 `unavailable` → Unavailable；否则有决定性的 `needs_user` → Needs you；否则 Passed。`minor` 的 `failed` 与 `needs_user` 只显示，不影响结果。
+只看参与判定的项（2026-11-26）：有决定性的 `failed`（§3.6，不是 `minor`）→ 不通过（R1 或 R2，§3.3）；否则有 `unavailable` → Unavailable；否则有决定性的 `needs_user` → Needs you；否则 Passed。`minor` 的 `failed` 与 `needs_user` 只显示，不影响结果。
 
 ## 5. 返工投递与 get_task
 
@@ -429,7 +429,7 @@ project.reviewDraft?: {
 
 - `task.reviewSetup?: true`：设置卡片。
 - `task.review`：最近一次评审，新的覆盖旧的；写入不改 task revision。
-- `task.reviewCount?: int`：这张卡评审过的次数（§3.3 每卡上限），写入不改 task revision；卡进 Done / Cancelled 时删除。
+- `task.reviewCount?: int`：已废弃（2026-12-08 前的每卡总上限）；读入时忽略，不再写入。
 - `task.reviewWaiting?: { eventId, agentId, from, since, worktree? }`：已交付、评审还没开始（§3.1）；写入不改 task revision。只清除 `eventId` 与自己相同的标记；交付指定的 worktree 一并保存，重启恢复时复制到 review，避免交付事件被裁剪后 Rerun 回退到共享工作区。Rerun 也写它（§3.5）：`eventId` 为 `rerun:<uuid>`（不是交付事件），`agentId`、`from`、`worktree` 取自 Rerun 用的那次交付；等待中重启时恢复出的评审 `trigger.eventId` 为空。
 
 ```
@@ -577,7 +577,7 @@ Auto review                                   [开]
 | D19 | 从 Blocked 重试时卡片在哪 | 先移到 In review 再评审，之后完全按 In review 的评审走（2026-11-24，设计选择）。否决：在 Blocked 原地评审、通过后再移动（多一套状态） |
 | D20 | 评审要不要分轻重（2026-11-26） | `severity`（blocker、major、minor），只有 blocker/major 退回，minor 只写进结果（用户卡片 a333fd46）。返工轮只复查没过的项和本轮引入的回归，daemon 用“文件在本轮 diff 里”兜底 |
 | D21 | agent 改不了的问题怎么办（2026-11-26） | 新结论 `needs_user`：不返工，卡片留在 In review，Attention 写清要人做什么（用户卡片 a333fd46） |
-| D22 | 轮次重置与总量（2026-11-26） | 只认人的消息（`byUser`）和人的操作；每卡评审 10 次后不再自动返工（数值为实现者的选择：Flowly 每卡中位 3 次、最多 8 次，项目 B 中位 12 次，可推翻）；卡片项连续 3 次不通过且意见两两不同时降级（用户卡片 a333fd46） |
+| D22 | 轮次重置与总量（2026-11-26） | 只认人的消息（`byUser`）和人的操作；~~每卡评审 10 次后不再自动返工~~（2026-12-08 用户推翻：有人参与的长任务撞上限后整段新工作都不再评审，卡片 b97151d8；改为返工用完后只停到人介入为止，§3.3）；卡片项连续 3 次不通过且意见两两不同时降级（用户卡片 a333fd46） |
 | D23 | 指纹（2026-11-26） | 按内容：本次改动路径的内容摘要 + workpad revision，不再用 task revision。用户原话是“sha、diff 哈希、workpad revision”；实现者改用“改动路径的工作区内容哈希”，因为 sha 会让“提交推送”这类没有改内容的回合也作废结果，而 diff 哈希在目录卡上随提交变化 |
 | D24 | 人挪卡后评审怎么办（2026-11-26） | 立即停掉评审会话和命令，记 Cancelled；A1（人发消息）不停，结果挂起，A1r 还原且内容未变时生效（用户卡片 a333fd46） |
 
@@ -643,10 +643,11 @@ Auto review                                   [开]
 - 评审输出一条 `fail` + `minor`、其余通过：评审 Passed，不发返工；抽屉里该项结果为 “Minor”，`get_task.review` 的该项带 `severity: "minor"`。
 - 一条 `fail` + `major`：照常 R1，返工消息里该行带 `[major]`；同一评审里的 `minor` 不进返工消息。
 - 返工轮：上一轮通过的项判 `fail` 但引用的文件不在本轮增量 diff 里 → 降为 `minor`，评审可以通过；引用的文件在本轮 diff 里 → 照常决定。
+- 返工轮修好唯一的阻塞问题，评审省略上一轮只记 `minor` 的项：该项沿用上一轮的 `minor` 结果（状态、意见、位置，`reason` “Minor in the previous round; not judged again.”），评审 Passed；该项仍有争议时必须给结论，省略则记 `unavailable`。
 - 评审输出一条 `needs_user`（有 detail）、没有决定性的不通过：卡片留在 In review，Review needs you，不发返工，round 与返工次数不变；Attention 出现该卡，说明是 “Review needs you: <名称>: <detail>”；人在卡片 session 里发消息、那一回合结束后，或人改状态、Rerun 后信号消失；后台任务唤醒的回合不消除。
 - 同时有决定性的 `fail` 和 `needs_user`：按 R1 返工，返工消息另列需要用户的项。
 - 返工之后，交付 session 被后台任务唤醒一回合（`byUser: false`）再交付：round 继续 +1；人在卡片 session 里发过一条消息后再交付：round 回到 1。
-- 一张卡第 10 次评审仍不通过、round 未到上限：直接进 Blocked，note “Auto review stopped after 10 reviews of this card”，不发返工；卡进 Done 后计数清零。
+- 返工用完（R2）后，后台任务唤醒 agent（`byUser: false`）再交付：不跑命令、不建评审会话，卡片留在 In review 并保留 Review failed，记 `review_skipped`；人在 session 里发过消息（或改过状态）后再交付：从 round 1 评审，可再次返工。旧数据里 `reviewCount = 10` 的卡照常评审（2026-12-08）。被跳过后、或 Blocked 泳道关闭时 R2 后卡片一直在 In review（Auto status 关闭），人发消息后 agent 在 In review 里再次交付：从 round 1 评审；没人介入时跳过。
 - 卡片项连续 3 次决定性地不通过、3 次意见两两不同：第 3 次那条不再决定结果（observing），若没有其他决定性的不通过则评审通过；连续 3 次意见相同：照常返工。
 - 评审中 agent 只提交、不改内容：结果保留。评审中 workpad 改了，或本次改动的文件内容变了：Cancelled。
 - 评审中人把卡拖出 In review：命令进程和评审 session 立即结束（不等跑完），评审为 Cancelled，原因 “A person moved the card during the review.”。

@@ -26,7 +26,6 @@ import {
   autoReviewOf,
   autoReviewRuns,
   continuesRound,
-  countsTowardCap,
   conversationForReview,
   userWords,
   type ConversationEntry,
@@ -46,8 +45,6 @@ import {
   needsUserReason,
   notThisRoundReason,
   outputTail,
-  reviewCapPerCard,
-  reviewCapReached,
   reviewFailedRule,
   reviewFinishedAction,
   reviewStartedAction,
@@ -57,6 +54,9 @@ import {
   reworkStage,
   rerunnablePlace,
   roundAwaitsTurnEnd,
+  roundsUsedUp,
+  roundsUsedUpNote,
+  reviewSkippedAction,
   shouldDemote,
 } from "../shared/auto-review";
 import { sizeOf, type CardItem, type GuardrailEntry } from "../shared/guardrails";
@@ -92,6 +92,8 @@ export type JudgedCheck = {
   quote?: string;
   /** Round ≥ 2: its result in the previous round. */
   previous?: { state: string; severity?: string; detail?: string };
+  /** Round ≥ 2, set by the daemon (§3.6): whether the reviewer must judge it or may leave it out, its previous result staying. */
+  verdict?: "required" | "optional";
   /** The agent disputed an earlier finding of this check (§6.3 step 2, E1): judge it, but not on that finding again without new evidence. */
   dispute?: { finding?: string; reason: string; round: number };
 };
@@ -369,6 +371,16 @@ export async function linkedShape(repos: readonly LinkedRepo[], baseRef?: string
   return { shape: { files: paths.size, lines, size: sizeOf(lines) }, paths };
 }
 
+/**
+ * Round ≥ 2 (§3.6): a check the reviewer may leave out, its previous result staying: one that passed before, or was
+ * only minor in a file this round did not change; never one under dispute (§6.3 step 2, E1).
+ */
+export function mayOmit(prior: Pick<ReviewItem, "state" | "severity" | "file"> | undefined, disputed: boolean, changedNow: ReadonlySet<string>): boolean {
+  if (!prior || disputed) return false;
+  return itemPassed(prior) || (minorResult(prior) && !(prior.file && changedNow.has(prior.file)));
+}
+/** A minor fail or needs_user: shown, but it never decided the review (§3.6). */
+const minorResult = (i: Pick<ReviewItem, "state" | "severity">) => (i.state === "failed" || i.state === "needs_user") && isMinor(i);
 /** Lines apart within which two fails in the same file count as the same finding (§3.6). */
 const sameFindingLines = 20;
 /** Two fails in the same file, near each other or either without a line: taken as the same finding (§3.6). */
@@ -1002,8 +1014,6 @@ export class AutoReviewService {
     const task = board.tasks.find((t) => t.id === delivery.taskId);
     const project = task && board.projects.find((p) => p.id === task.projectId);
     if (!task || !project || task.archivedAt || project.archivedAt || task.status !== "in_review" || !autoReviewRuns(project)) return;
-    // Past the per-card cap only a person's Rerun reviews (§3.3).
-    if (!manual && reviewCapReached(task)) return;
     const workspace = await this.deps.workspace(task, paseo).catch(() => null);
     let where = workspace;
     let baseRef = task.baseRef;
@@ -1038,8 +1048,8 @@ export class AutoReviewService {
         })
       : null;
     const words = guard?.words ?? new Map<string, string>();
-    // The round counts turns a person started (§3.3): when it depends on a turn whose end is not recorded yet (the
-    // delivering one), wait for that end, with its byUser, at most 15 s.
+    // The round, and whether the rework rounds are used up, count turns a person started (§3.3): when that depends on a
+    // turn whose end is not recorded yet (the delivering one), wait for that end, with its byUser, at most 15 s.
     if (lifecycleRecorded && !manual) {
       const fresh = await this.store.read();
       const t = fresh.tasks.find((x) => x.id === delivery.taskId);
@@ -1075,6 +1085,12 @@ export class AutoReviewService {
       // Waiting ends in the same write the review starts in, so the card never shows the previous result meanwhile.
       if (t.reviewWaiting?.eventId === (manual ? waitId : delivery.eventId)) delete t.reviewWaiting;
       const previous = t.review;
+      // The rework rounds are used up and no person has stepped in since (§3.3): the agent's delivery is not reviewed;
+      // the card keeps the failed result for a person to decide.
+      if (!manual && roundsUsedUp(b.events, t.id, previous)) {
+        this.store.event(b, { taskId: t.id, actor: "system", action: reviewSkippedAction, agentId: delivery.agentId, note: roundsUsedUpNote(previous!.maxRounds) });
+        return { value: null, changed: true };
+      }
       const round = !manual && continuesRound(b.events, t.id, previous) ? previous!.round + 1 : 1;
       const disputes = new Map((t.disputes || []).map((d) => [d.id, d]));
       // A dispute is about one finding, not the whole check (E1): a judged check is judged again with the dispute in its
@@ -1382,6 +1398,9 @@ export class AutoReviewService {
         input.changedThisRound = [...changedNow].sort().slice(0, 200);
         input.changedThisRoundTotal = changedNow.size;
       }
+      // Tell the reviewer, check by check, whether it may leave one out (same rule as a missing verdict below); a check with no
+      // previous result (a guideline that came into scope since) is required.
+      input.checks = input.checks.map((c) => ({ ...c, verdict: mayOmit(before.get(c.id), !!c.dispute, changedNow) ? ("optional" as const) : ("required" as const) }));
     }
     const started = this.clock();
     let result: Awaited<ReturnType<LlmReview>>;
@@ -1414,10 +1433,26 @@ export class AutoReviewService {
           if (!ids.includes(r.id)) return r;
           const v = verdicts.get(r.id);
           if (!v) {
-            // Round ≥ 2 re-checks only what failed; a check that passed before and was not judged again keeps its pass,
-            // unless it is still disputed: a disputed check always needs a verdict of its own (§6.3 step 2, E1).
+            // Round ≥ 2 re-checks only what failed; a check that passed before and was not judged again keeps its pass, and
+            // one that was only minor keeps that minor result (§3.6), unless it is still disputed: a disputed check always
+            // needs a verdict of its own (§6.3 step 2, E1).
             const prior = incremental ? before.get(r.id) : undefined;
-            if (prior && itemPassed(prior) && !r.disputeReason) return { ...r, state: prior.state, ms, ...(prior.detail ? { detail: prior.detail } : {}), reason: "Passed in the previous round; not judged again." };
+            if (mayOmit(prior, !!r.disputeReason, changedNow) && prior && itemPassed(prior)) return { ...r, state: prior.state, ms, ...(prior.detail ? { detail: prior.detail } : {}), reason: "Passed in the previous round; not judged again." };
+            // Only when this round did not change the file it cited: an affected check needs its own verdict.
+            if (mayOmit(prior, !!r.disputeReason, changedNow) && prior) {
+              const { reason: _old, severity: _oldSeverity, file: _oldFile, line: _oldLine, quote: _oldQuote, detail: _oldDetail, ...base } = r;
+              return {
+                ...base,
+                state: prior.state,
+                severity: "minor" as const,
+                ms,
+                ...(prior.detail ? { detail: prior.detail } : {}),
+                ...(prior.file ? { file: prior.file } : {}),
+                ...(prior.line ? { line: prior.line } : {}),
+                ...(prior.quote ? { quote: prior.quote } : {}),
+                reason: "Minor in the previous round; not judged again.",
+              };
+            }
             return { ...r, state: "unavailable" as const, ms, reason: "The review session gave no verdict for this check." };
           }
           // An answer in a question tool counts by the user's answer only; the agent's question is context (§4.2, E2).
@@ -1434,7 +1469,7 @@ export class AutoReviewService {
           const prior = incremental ? before.get(r.id) : undefined;
           // A rework round re-checks what failed and looks for regressions (§3.6): a fail of what passed before, or of what
           // was only a minor finding (it did not decide either), must cite a file this round changed.
-          const settled = !!prior && (itemPassed(prior) || ((prior.state === "failed" || prior.state === "needs_user") && isMinor(prior)));
+          const settled = !!prior && (itemPassed(prior) || minorResult(prior));
           if (state === "failed" && severity !== "minor" && settled && !(v.file && changedNow.has(v.file))) {
             severity = "minor";
             why = notThisRoundReason;
@@ -1551,12 +1586,7 @@ export class AutoReviewService {
         results: r.items.map((x) => ({ id: x.id, state: x.state, kind: x.kind, ...(x.gating ? {} : { gating: false as const }), ...((x.state === "failed" || x.state === "needs_user") && isMinor(x) ? { severity: "minor" as const } : {}) })),
       });
     const verdict = reviewVerdict(r.items);
-    const reviews = t.reviewCount ?? 0;
-    const done = (review: NonNullable<Task["review"]>, rework = false) => {
-      // Reviews that judged something count toward the card's cap (§3.3).
-      if (countsTowardCap(review.state)) t.reviewCount = reviews + 1;
-      return { value: { task: { ...t, review }, review, rework }, changed: true as const };
-    };
+    const done = (review: NonNullable<Task["review"]>, rework = false) => ({ value: { task: { ...t, review }, review, rework }, changed: true as const });
     if (verdict === "passed") {
       t.review = { ...r, state: "passed", finishedAt };
       const n = r.items.filter((x) => x.gating).length;
@@ -1584,24 +1614,17 @@ export class AutoReviewService {
       t.updatedAt = finishedAt;
       this.store.event(b, { taskId: t.id, actor: "system", action: "status_changed", agentId: r.trigger.agentId, rule, from: "in_review", to, note });
     };
-    // The card's cap (§3.3): from its 10th review on, a failure goes to Blocked instead of rework.
-    const capped = reviews + 1 >= reviewCapPerCard;
     // Status first, then the message (§3.2): the rework turn then starts on a work stage, so A1 leaves it alone.
-    const stage = !capped && r.round - 1 < r.maxRounds ? reworkStage(b.events, t, project, r.trigger.from) : null;
+    const stage = r.round - 1 < r.maxRounds ? reworkStage(b.events, t, project, r.trigger.from) : null;
     if (stage) {
       t.review = { ...r, state: "rework", finishedAt };
       event(`Auto review failed: ${findings}`);
       move(stage, reworkRule, `Auto review failed; back to rework (${r.round}/${r.maxRounds})`);
       return done(t.review, true);
     }
-    t.review = { ...r, state: "failed", ...(capped ? { reason: `This card reached ${reviewCapPerCard} reviews, so no more automatic rework.` } : {}), finishedAt };
+    t.review = { ...r, state: "failed", finishedAt };
     event(`Auto review failed: ${findings}`);
-    if (laneEnabled(project, "blocked"))
-      move(
-        "blocked",
-        reviewFailedRule,
-        capped ? `Auto review stopped after ${reviewCapPerCard} reviews of this card` : `Auto review failed after ${r.round - 1} rework round${r.round - 1 === 1 ? "" : "s"}`,
-      );
+    if (laneEnabled(project, "blocked")) move("blocked", reviewFailedRule, `Auto review failed after ${r.round - 1} rework round${r.round - 1 === 1 ? "" : "s"}`);
     return done(t.review);
   }
 
@@ -1609,8 +1632,6 @@ export class AutoReviewService {
     return this.store.transaction((b) => {
       const t = b.tasks.find((x) => x.id === taskId);
       if (!t?.review || t.review.startedAt !== startedAt) return { value: null, changed: false };
-      // The rework could not be sent, so this review no longer counts toward the card's cap (§3.3).
-      if (countsTowardCap(t.review.state) && t.reviewCount) t.reviewCount -= 1;
       t.review = { ...t.review, state: "unavailable", reason, finishedAt: t.review.finishedAt ?? this.now() };
       this.store.event(b, { taskId, actor: "system", action: reviewFinishedAction, agentId: t.review.trigger.agentId, note: `Auto review unavailable: ${reason}` });
       return { value: null, changed: true };

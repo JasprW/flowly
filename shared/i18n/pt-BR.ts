@@ -19,6 +19,7 @@ const catalog: Catalog = {
   "Skipped": "Ignorada",
   "Started the auto review": "Iniciou a revisão automática",
   "Finished the auto review": "Concluiu a revisão automática",
+  "Skipped the auto review": "Pulou a revisão automática",
   "Auto review": "Revisão automática",
   "Max rework rounds": "Máximo de rodadas de retrabalho",
   "Waiting for review": "Aguardando revisão",

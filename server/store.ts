@@ -613,8 +613,6 @@ export class BoardStore {
         this.event(board, { taskId: task.id, actor: "system", action: "review_finished", agentId: task.review!.trigger.agentId, note: "Auto review cancelled: a person moved the card" });
         this.stopped.push(task.id);
       }
-      // The card's review count starts over once it is finished (§3.3).
-      if (task && (input.to === "done" || input.to === "cancelled")) delete task.reviewCount;
     }
     const relevant = board.events.filter((e) => e.taskId === input.taskId);
     if (relevant.length > 100) {

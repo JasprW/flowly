@@ -1,11 +1,20 @@
 
-import { t } from "../shared/i18n";export type PickerOption = {
+import { t } from "../shared/i18n";
+import { modelLabel } from "../shared/summary";
+
+export type PickerOption = {
   value: string;
   label: string;
   detail?: string;
   badge?: string;
   disabled?: boolean;
 };
+
+/** Identify the provider even when its catalog entry is unavailable. */
+export function summaryModelLabel(id: string, label = modelLabel(id)): string {
+  const separator = id.indexOf("/");
+  return separator > 0 ? `${label} · ${id.slice(0, separator)}` : label;
+}
 
 /** Case-insensitive match on label, detail and value. */
 export function filterOptions(options: readonly PickerOption[], query: string) {

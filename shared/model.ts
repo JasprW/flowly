@@ -341,7 +341,7 @@ export const taskSchema = z.object({
   reviewWaiting: z.object({ eventId: z.string(), agentId: z.string(), from: historyStatusSchema, since: timestamp, worktree: z.string().max(1000).optional() }).optional(),
   /** Review findings the agent disputed (GUARDRAILS-SPEC §6.1); written without a task revision, cleared at Done/Cancelled. */
   disputes: z.array(disputeSchema).max(disputeLimits.perTask).optional(),
-  /** Reviews of this card that judged something (AUTO-REVIEW-SPEC §3.3 cap); written without a task revision, cleared at Done/Cancelled. */
+  /** Legacy (AUTO-REVIEW-SPEC §3.3 before 2026-12-08, the per-card cap): read and ignored, never written. */
   reviewCount: z.number().int().nonnegative().optional(),
 });
 /** A follow-up an agent proposed on its card; the user may turn it into a card (IDEAS-SPEC). */
