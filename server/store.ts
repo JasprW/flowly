@@ -185,9 +185,9 @@ export class BoardStore {
   /**
    * The edit itself, on a board the caller already holds in a transaction. The agent card edit runs it
    * there, so a card's fields and its tags commit together or not at all. The caller must return
-   * `changed: true`, else the write is lost.
+   * `changed: true`, else the write is lost. `mark` is added to the edit's event and is never part of the form's input.
    */
-  applyEdit(board: Board, input: TaskEdit): Task {
+  applyEdit(board: Board, input: TaskEdit, mark: Pick<BoardEvent, "otherCard"> = {}): Task {
     if (board !== this.activeBoard)
       throw new Error("applyEdit must run on the board of the transaction that is running now.");
     const task = board.tasks.find((t) => t.id === input.id);
@@ -231,6 +231,7 @@ export class BoardStore {
       from: previous !== task.status ? previous : undefined,
       to: previous !== task.status ? task.status : undefined,
       note: input.note,
+      ...mark,
     });
     if (tagChange && (tagChange.added.length || tagChange.removed.length))
       this.event(board, { taskId: task.id, actor: "human", action: "tags_changed", note: tagChangeNote(tagChange) });

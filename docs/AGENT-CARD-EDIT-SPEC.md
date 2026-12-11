@@ -35,6 +35,9 @@ At least one field or tag change is required.
 - Field changes go through the same store edit as the card form (`BoardStore.applyEdit`, inside one
   `store.transaction` with the tags), with `actor: "agent"`, the session's `agentId` and the note. The target's
   revision goes up by one; the session card's revision does not change.
+- Every event the call writes on the target carries `otherCard: true`. A move to In review recorded this way is not a
+  delivery of the target: Rerun and rework go to the session that last delivered the card itself with
+  `flowly_update_status`, and when no session did, Rerun is refused as for a card a person moved there.
 - Tags use `changeTags` with `actor: "agent"`: tags a human added cannot be removed (`TAG_FORBIDDEN`), a malformed
   tag is `TAG_INVALID`, and the per-card tag limit applies. A refused tag change is checked before any write, and
   the fields and the tags of one call commit in a single store transaction, so a refusal leaves the card untouched.
@@ -56,3 +59,5 @@ other cards there when the user asked for it. If that should stay a user-only mo
 2. The own card, a card of another project, an archived card, a stale `cardRevision`, removing a human's tag, an
    empty change and another session's request are refused, and the board stays byte-identical.
 3. The MCP tool list includes `flowly_edit_card`; the `/api` action `edit_card` reaches the same method.
+4. A session that moves another card to In review does not become that card's rework session: Rerun still targets the
+   card's own delivering session, or has none when no session delivered the card.

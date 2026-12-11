@@ -543,7 +543,7 @@ export class AgentService {
             note: input.note,
             actor: "agent",
             agentId: identity.agentId,
-          })
+          }, { otherCard: true })
         : target;
       const tagsChanged = !!tagChange && (tagChange.added.length > 0 || tagChange.removed.length > 0);
       if (tagChange && tagsChanged) {
@@ -553,6 +553,7 @@ export class AgentService {
           agentId: identity.agentId,
           actor: "agent",
           action: "tags_changed",
+          otherCard: true,
           // A tag-only edit carries the note here, and the event note must stay within its own limit.
           note: (fieldEdit ? tagChangeNote(tagChange) : `${tagChangeNote(tagChange)} ${input.note}`).slice(0, 10000),
         });

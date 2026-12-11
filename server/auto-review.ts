@@ -1639,11 +1639,14 @@ export class AutoReviewService {
   }
 }
 
-/** The latest agent delivery of the card to In review, for a person's Rerun. */
-function latestDelivery(board: Board, task: Task): DeliveredReview | null {
+/**
+ * The latest agent delivery of the card to In review, for a person's Rerun. Another session's flowly_edit_card move
+ * (`otherCard`) is not a delivery, so it never takes the rework from the card's own session.
+ */
+export function latestDelivery(board: Board, task: Task): DeliveredReview | null {
   for (let i = board.events.length - 1; i >= 0; i--) {
     const e = board.events[i];
-    if (e.taskId === task.id && e.action === "status_changed" && e.to === "in_review" && e.actor === "agent" && e.agentId && e.from)
+    if (e.taskId === task.id && e.action === "status_changed" && e.to === "in_review" && e.actor === "agent" && e.agentId && e.from && !e.otherCard)
       return { taskId: task.id, projectId: task.projectId, eventId: e.id, agentId: e.agentId, from: e.from, ...(e.worktree ? { worktree: e.worktree } : {}) };
   }
   if (task.review)

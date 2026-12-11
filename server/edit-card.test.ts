@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "vitest";
 import { rm } from "node:fs/promises";
 import { agentFixture } from "./agent-fixture";
 import { statuses } from "../shared/model";
+import { latestDelivery } from "./auto-review";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -205,4 +206,43 @@ test("a malformed tag is TAG_INVALID and a repeated tag edit writes nothing the 
   const twice = await x.service.editCard(x.identity, { ...x.base, cardId: "other", cardRevision: 1, addTags: ["compliance"] });
   expect(twice.card).toMatchObject({ tags: ["human-tag", "compliance"], revision: 1 });
   expect(JSON.stringify(await x.store.read())).toBe(settled);
+});
+
+test("moving a card another session delivered keeps Rerun and rework with that session", async () => {
+  const x = await setup();
+  // The card's own session delivered it, as flowly_update_status records a delivery.
+  await x.store.mutate((board) => {
+    board.tasks.find((t) => t.id === "other")!.status = "in_review";
+    board.events.push({
+      id: "own-delivery",
+      taskId: "other",
+      actor: "agent",
+      agentId: "own-session",
+      action: "status_changed",
+      from: "development",
+      to: "in_review",
+      at: new Date().toISOString(),
+    });
+  });
+  await x.service.editCard(x.identity, { ...x.base, cardId: "other", cardRevision: 1, status: "development" });
+  await x.service.editCard(x.identity, { ...x.base, cardId: "other", cardRevision: 2, status: "in_review" });
+  const board = await x.store.read();
+  const task = board.tasks.find((t) => t.id === "other")!;
+  expect(task.status).toBe("in_review");
+  expect(latestDelivery(board, task)).toMatchObject({ agentId: "own-session", from: "development", eventId: "own-delivery" });
+  // The editing session stays visible in the card's activity.
+  const edits = board.events.filter((e) => e.taskId === "other" && e.id !== "own-delivery");
+  expect(edits.map((e) => [e.action, e.actor, e.agentId, e.to, e.otherCard])).toEqual([
+    ["status_changed", "agent", "actor", "development", true],
+    ["status_changed", "agent", "actor", "in_review", true],
+  ]);
+});
+
+test("moving a card no session delivered to In review gives it no session to rework", async () => {
+  const x = await setup();
+  await x.service.editCard(x.identity, { ...x.base, cardId: "other", cardRevision: 1, status: "in_review" });
+  const board = await x.store.read();
+  const task = board.tasks.find((t) => t.id === "other")!;
+  expect(task.status).toBe("in_review");
+  expect(latestDelivery(board, task)).toBeNull();
 });
