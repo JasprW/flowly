@@ -1,5 +1,7 @@
 # Paseo Kanban Plugin：Spec 大纲与路线图
 
+2026-11-27 会话编辑本项目的其他卡（已实现，分支 feat/agent-edit-card）：新工具 `flowly_edit_card`，MCP 与 `/api` action `edit_card` 同输入；agent 改本项目另一张卡的标题、描述、优先级、类型、状态（含 Done/Cancelled）和标签，项目永远取自会话自己的卡，目标是别的项目返回 `NOT_FOUND`，自己的卡拒绝；请求 15 分钟过期，会话卡或项目已归档、已结束都按 `write` 的规则拒绝；字段和标签在同一个事务里落盘，标签被拒（人的标签、每卡上限）时卡保持原样；状态变更提交后才跑同一套 after-status（重开恢复、Done 复核、Wrap up）；不写 receipt，重试先重读目标 revision，`flowly_search` 因此开始返回 `revision`。[AGENT-CARD-EDIT-SPEC](AGENT-CARD-EDIT-SPEC.md)
+
 2026-11-16 新建任务 / 新建会话草稿（已实现，分支 fix/form-drafts）：关闭、取消、Esc、返回都保留草稿，重开恢复文字、选择和已读入图片；任务草稿按项目、会话草稿按卡片、普通入口与 idea/insight/follow-up 预填来源分开。草稿存在 daemon（`form-drafts.json` + `form-draft-images/`），旧 revision 被拒，加载失败不保存，保存失败留在表单并提供“关闭但不保存”；创建成功即清空，任务草稿保存 operationId，重试不会建第二张卡。[FORM-DRAFTS-SPEC](FORM-DRAFTS-SPEC.md)。
 
 2026-11-16 Agent 工具输出（issue #109）：MCP/CLI 默认精简读模型和轻量写续写信息，full 模式保留旧形状，CLI 支持保存写后的请求，活动去掉生命周期噪声；不改存储或授权。[AGENT-OUTPUT-SPEC](AGENT-OUTPUT-SPEC.md)。

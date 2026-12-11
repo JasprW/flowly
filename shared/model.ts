@@ -568,6 +568,11 @@ export const eventSchema = z.object({
   byUser: z.boolean().optional(),
   /** agent.permission_requested: the tool's name as the provider reports it, without its input (INSIGHTS-REDESIGN-SPEC §7.2). */
   tool: z.string().max(80).optional(),
+  /**
+   * Written by an agent's flowly_edit_card on a card other than its own (AGENT-CARD-EDIT-SPEC §2). Such a move to In
+   * review is not that card's delivery: Rerun and rework stay with the card's own delivering session.
+   */
+  otherCard: z.literal(true).optional(),
   /** status_changed into In review by an agent: the git worktree it named, real path (AUTO-REVIEW-SPEC §3.4). */
   worktree: z.string().max(1000).optional(),
   /** status_changed into In review by an agent: the workpad's open items then (WORKPAD-SPEC §5.3). */
