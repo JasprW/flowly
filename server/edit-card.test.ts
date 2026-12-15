@@ -246,3 +246,17 @@ test("moving a card no session delivered to In review gives it no session to rew
   expect(task.status).toBe("in_review");
   expect(latestDelivery(board, task)).toBeNull();
 });
+
+test("a tag-only edit records its note in full, and refuses a note that does not fit beside the tag change", async () => {
+  const x = await setup();
+  const before = JSON.stringify(await x.store.read());
+  // The tag change "+compliance" and a space come first, so the longest note that fits is 10000 - 12 characters.
+  await expect(
+    x.service.editCard(x.identity, { ...x.base, cardId: "other", cardRevision: 1, addTags: ["compliance"], note: "n".repeat(10000 - 11) }),
+  ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+  expect(JSON.stringify(await x.store.read())).toBe(before);
+  const note = "n".repeat(10000 - 12);
+  await x.service.editCard(x.identity, { ...x.base, cardId: "other", cardRevision: 1, addTags: ["compliance"], note });
+  const event = (await x.store.read()).events.find((e) => e.taskId === "other" && e.action === "tags_changed")!;
+  expect(event.note).toBe(`+compliance ${note}`);
+});

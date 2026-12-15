@@ -533,6 +533,14 @@ export class AgentService {
           const text = e instanceof Error ? e.message : String(e);
           throw new ToolError(text.startsWith("Only the user") ? "TAG_FORBIDDEN" : "TAG_INVALID", text);
         }
+      // A tag-only edit records the note after the tag change on one event, whose note holds at most 10000 characters.
+      const tagsChanged = !!tagChange && (tagChange.added.length > 0 || tagChange.removed.length > 0);
+      const tagNote = tagChange && tagsChanged && !fieldEdit ? `${tagChangeNote(tagChange)} ${input.note}` : undefined;
+      if (tagNote && tagNote.length > 10000)
+        throw new ToolError(
+          "INVALID_INPUT",
+          `The note is ${tagNote.length - 10000} characters too long to record beside this tag change. Shorten it.`,
+        );
       const previous = target.status;
       // The revision and the lane are checked above, so the store edit cannot conflict or pick a disabled lane.
       const changedTask = fieldEdit
@@ -545,7 +553,6 @@ export class AgentService {
             agentId: identity.agentId,
           }, { otherCard: true })
         : target;
-      const tagsChanged = !!tagChange && (tagChange.added.length > 0 || tagChange.removed.length > 0);
       if (tagChange && tagsChanged) {
         setTags(changedTask, tagChange.tags);
         this.store.event(board, {
@@ -554,8 +561,7 @@ export class AgentService {
           actor: "agent",
           action: "tags_changed",
           otherCard: true,
-          // A tag-only edit carries the note here, and the event note must stay within its own limit.
-          note: (fieldEdit ? tagChangeNote(tagChange) : `${tagChangeNote(tagChange)} ${input.note}`).slice(0, 10000),
+          note: tagNote ?? tagChangeNote(tagChange),
         });
       }
       return { value: { task: changedTask, previous }, changed: fieldEdit || tagsChanged };

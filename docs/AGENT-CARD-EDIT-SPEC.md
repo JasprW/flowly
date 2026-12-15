@@ -41,6 +41,9 @@ At least one field or tag change is required.
 - Tags use `changeTags` with `actor: "agent"`: tags a human added cannot be removed (`TAG_FORBIDDEN`), a malformed
   tag is `TAG_INVALID`, and the per-card tag limit applies. A refused tag change is checked before any write, and
   the fields and the tags of one call commit in a single store transaction, so a refusal leaves the card untouched.
+- A tag-only edit records the note after the tag change (`+tag −tag note`) on its `tags_changed` event, whose note
+  holds at most 10000 characters. A note that does not fit there is refused with `INVALID_INPUT` before any write;
+  an accepted note is always recorded in full.
 - A status change runs the same after-status work as a move on the board (restore on reopen, Done review, guardrail
   finish, wrap-up), once the change has committed.
 - The result is `{card: {id, title, status, priority, type, tags, revision}}`. The call writes no receipt: a retry
