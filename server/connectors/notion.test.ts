@@ -7,7 +7,7 @@ import { ArtifactService } from "../artifacts";
 import { BoardService } from "../service";
 import { fakeService, fixtures, type Route } from "./fake";
 import { fingerprintChanged } from "./fingerprint";
-import type { NotionBlock } from "./notion";
+import { notionSummary, type NotionBlock } from "./notion";
 
 const env = fixtures();
 afterEach(() => env.cleanup());
@@ -27,6 +27,8 @@ type FakePage = {
   assignee?: string;
   reviewers?: string[];
   summaryText?: string;
+  summaryHref?: string;
+  extraProperties?: Record<string, unknown>;
   updated?: string;
   archived?: boolean;
   databaseId?: string;
@@ -44,6 +46,7 @@ type Options = {
   commentsStatus?: number;
   commentPageSize?: number;
   databaseStatus?: number;
+  dataSourceTitle?: string;
   headers?: Record<string, string>;
   blockPageSize?: number;
   searchPageSize?: number;
@@ -75,7 +78,10 @@ function notion(pages: FakePage[], comments: Record<string, FakeComment[]> = {},
       ...(p.priority !== undefined ? { Priority: { id: "pr", type: "select", select: { name: p.priority } } } : {}),
       ...(p.assignee !== undefined ? { Assignee: { id: "as", type: "people", people: [{ name: p.assignee }] } } : {}),
       ...(p.reviewers !== undefined ? { Reviewers: { id: "rv", type: "people", people: p.reviewers.map((name) => ({ name })) } } : {}),
-      ...(p.summaryText !== undefined ? { Notes: { id: "nt", type: "rich_text", rich_text: rt(p.summaryText) } } : {}),
+      ...(p.summaryText !== undefined
+        ? { Notes: { id: "nt", type: "rich_text", rich_text: rt(p.summaryText, p.summaryHref ? { href: p.summaryHref } : undefined) } }
+        : {}),
+      ...(p.extraProperties || {}),
     },
   });
 
@@ -110,7 +116,12 @@ function notion(pages: FakePage[], comments: Record<string, FakeComment[]> = {},
     if (sourceMatch) {
       if (sourceMatch[1] === DATA_SOURCE_ID)
         return {
-          body: { object: "data_source", id: DATA_SOURCE_ID, parent: { type: "database_id", database_id: DB_ID } },
+          body: {
+            object: "data_source",
+            id: DATA_SOURCE_ID,
+            ...(options.dataSourceTitle ? { title: rt(options.dataSourceTitle) } : {}),
+            parent: { type: "database_id", database_id: DB_ID },
+          },
         };
       return { status: 404, body: { message: "Not found" } };
     }
@@ -550,12 +561,12 @@ describe("Notion (CONNECTORS-SPEC §16)", () => {
   });
 
   test("resolves the database title through the page's data source and retries after a failed lookup", async () => {
-    const options: Options = { databaseStatus: 404 };
+    const options: Options = { databaseStatus: 404, dataSourceTitle: "Source fallback" };
     const x = await connected([{ id: PAGE_1, title: "Data source page", databaseId: DB_ID }], {}, options);
     const ref = refOf(x.connection.id, PAGE_1);
 
     const inaccessible = await x.service.detail(ref, true);
-    expect(inaccessible.summary.container).toBe("");
+    expect(inaccessible.summary.container).toBe("Source fallback");
     expect(inaccessible.markdown).toContain("# Data source page");
 
     delete options.databaseStatus;
@@ -663,5 +674,136 @@ describe("Notion (CONNECTORS-SPEC §16)", () => {
     expect(detail.markdown).toContain("First child");
     expect(detail.markdown).not.toContain("Second child");
     expect(detail.truncated).toBe(true);
+  });
+
+  test("uses a longer delimiter for inline code that contains backticks", async () => {
+    const x = await connected([
+      {
+        id: PAGE_1,
+        title: "Inline code",
+        blocks: [
+          {
+            id: "b1",
+            type: "paragraph",
+            paragraph: { rich_text: [...rt("Read "), ...rt("`foo`", { code: true }), ...rt(" and "), ...rt("plain", { code: true })] },
+          },
+        ],
+      },
+    ]);
+    const detail = await x.service.detail(refOf(x.connection.id, PAGE_1));
+    expect(detail.markdown).toContain("Read `` `foo` `` and `plain`");
+  });
+
+  test("renders rich-text properties as Markdown and fingerprints link destinations", async () => {
+    const pages: FakePage[] = [{ id: PAGE_1, title: "Rich text link", summaryText: "Spec", summaryHref: "https://example.com/a" }];
+    const x = await connected(pages);
+    const ref = refOf(x.connection.id, PAGE_1);
+    const first = await x.service.detail(ref, true);
+    expect(first.markdown).toContain("- Notes: [Spec](https://example.com/a)");
+
+    pages[0]!.summaryHref = "https://example.com/b";
+    const changed = await x.service.detail(ref, true);
+    expect(changed.markdown).toContain("- Notes: [Spec](https://example.com/b)");
+    expect(changed.fingerprint).not.toBe(first.fingerprint);
+  });
+
+  test("keeps files, relation and rollup property values with stable hosted attachment fingerprints", async () => {
+    const hosted = { name: "Spec.pdf", type: "file", file: { url: "https://files.example.com/spec.pdf?X-Amz-Signature=sig1" } };
+    const external = { name: "Website", type: "external", external: { url: "https://example.com/doc?v=1" } };
+    const extraProperties: Record<string, unknown> = {
+      Attachments: { id: "at", type: "files", files: [hosted, external] },
+      Related: { id: "re", type: "relation", relation: [{ id: PAGE_2 }, { id: PAGE_3 }], has_more: true },
+      Estimate: { id: "es", type: "rollup", rollup: { type: "number", number: 8, function: "sum" } },
+      RollupArray: {
+        id: "ra",
+        type: "rollup",
+        rollup: { type: "array", array: [{ type: "number", number: 8 }, { type: "number", number: 5 }], function: "show_original" },
+      },
+    };
+    const x = await connected([{ id: PAGE_1, title: "Property values", extraProperties }]);
+    const ref = refOf(x.connection.id, PAGE_1);
+    const first = await x.service.detail(ref, true);
+    expect(first.markdown).toContain(
+      "- Attachments: [Spec.pdf](https://files.example.com/spec.pdf?X-Amz-Signature=sig1), [Website](https://example.com/doc?v=1)",
+    );
+    expect(first.markdown).toContain(`- Related: ${PAGE_2}, ${PAGE_3}, …`);
+    expect(first.markdown).toContain("- Estimate: 8");
+    expect(first.markdown).toContain("- RollupArray: 8, 5");
+
+    hosted.file.url = "https://files.example.com/spec.pdf?X-Amz-Signature=sig2";
+    const renewed = await x.service.detail(ref, true);
+    expect(renewed.markdown).toContain("X-Amz-Signature=sig2");
+    expect(renewed.fingerprint).toBe(first.fingerprint);
+
+    external.external.url = "https://example.com/doc?v=2";
+    const externalChanged = await x.service.detail(ref, true);
+    expect(externalChanged.fingerprint).not.toBe(first.fingerprint);
+  });
+
+  test("classifies only explicit known status names and leaves Incomplete unknown", () => {
+    const summaryOf = (name: string) =>
+      notionSummary(
+        { id: "notion-test", baseUrl: base },
+        { id: PAGE_1, properties: { Status: { type: "status", status: { name } } } },
+      );
+    expect(summaryOf("To-do").statusCategory).toBe("new");
+    expect(summaryOf("In Progress").statusCategory).toBe("indeterminate");
+    expect(summaryOf("Done").statusCategory).toBe("done");
+    expect(summaryOf("Incomplete").statusCategory).toBe("");
+    expect(summaryOf("Waiting on someone").statusCategory).toBe("");
+  });
+
+  test("does not treat Homeowners or other arbitrary people properties as the assignee", async () => {
+    const homeowners = { id: "ho", type: "people", people: [{ name: "Grace" }] };
+    const x = await connected([{ id: PAGE_1, title: "Homeowners", extraProperties: { Homeowners: homeowners } }]);
+    const ref = refOf(x.connection.id, PAGE_1);
+    const first = await x.service.detail(ref, true);
+    expect(first.summary.assignee).toBe("");
+    expect(first.markdown).toContain("- Homeowners: Grace");
+    expect(first.markdown).not.toContain("- Assignee:");
+
+    homeowners.people = [{ name: "Lin" }];
+    const changed = await x.service.detail(ref, true);
+    expect(changed.fingerprint).not.toBe(first.fingerprint);
+  });
+
+  test("separates paragraph blocks with a blank line in Markdown and fingerprint", async () => {
+    const pages: FakePage[] = [
+      {
+        id: PAGE_1,
+        title: "Paragraphs",
+        blocks: [
+          { id: "p1", type: "paragraph", paragraph: { rich_text: rt("Alpha") } },
+          { id: "p2", type: "paragraph", paragraph: { rich_text: rt("Beta") } },
+        ],
+      },
+    ];
+    const two = await connected(pages);
+    const split = await two.service.detail(refOf(two.connection.id, PAGE_1), true);
+    expect(split.markdown).toContain("## Content\n\nAlpha\n\nBeta");
+
+    const one = await connected([{ id: PAGE_1, title: "Paragraphs", blocks: [{ id: "p1", type: "paragraph", paragraph: { rich_text: rt("Alpha\nBeta") } }] }]);
+    const joined = await one.service.detail(refOf(one.connection.id, PAGE_1), true);
+    expect(split.fingerprint).not.toBe(joined.fingerprint);
+  });
+
+  test("prefixes every nested code line with its container indent", async () => {
+    const quoteId = "c0000000-1111-2222-3333-444444444444";
+    const x = await connected(
+      [
+        {
+          id: PAGE_1,
+          title: "Nested code",
+          blocks: [{ id: quoteId, type: "quote", has_children: true, quote: { rich_text: rt("See:") } }],
+          childBlocks: {
+            [quoteId]: [{ id: "code-1", type: "code", code: { language: "ts", rich_text: rt("const a = 1;\nconst b = 2;") } }],
+          },
+        },
+      ],
+      {},
+      { blockPageSize: 100 },
+    );
+    const detail = await x.service.detail(refOf(x.connection.id, PAGE_1));
+    expect(detail.markdown).toContain("> ```ts\n> const a = 1;\n> const b = 2;\n> ```");
   });
 });

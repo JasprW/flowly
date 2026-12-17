@@ -64,6 +64,25 @@ type NotionProperty = {
   phone_number?: string | null;
   unique_id?: { prefix?: string | null; number?: number | null } | null;
   formula?: { type?: string; string?: string | null; number?: number | null; boolean?: boolean | null; date?: { start?: string | null } | null };
+  files?: NotionFile[] | null;
+  relation?: { id?: string }[] | null;
+  has_more?: boolean;
+  rollup?: NotionRollup | null;
+};
+
+type NotionFile = {
+  name?: string | null;
+  type?: string;
+  file?: { url?: string | null } | null;
+  external?: { url?: string | null } | null;
+};
+
+type NotionRollup = {
+  type?: string;
+  number?: number | null;
+  date?: { start?: string | null; end?: string | null } | null;
+  array?: NotionProperty[] | null;
+  function?: string;
 };
 
 export type NotionPage = {
@@ -158,8 +177,11 @@ function richTextToMarkdown(items: readonly RichText[] | undefined): string {
       if (!text) return "";
       const ann = item.annotations;
       if (ann?.code) {
-        const ticks = text.includes("`") ? "``" : "`";
-        text = `${ticks}${text}${ticks}`;
+        let longest = 0;
+        for (const run of text.match(/`+/g) || []) longest = Math.max(longest, run.length);
+        const ticks = "`".repeat(longest + 1);
+        const pad = text.startsWith("`") || text.endsWith("`") ? " " : "";
+        text = `${ticks}${pad}${text}${pad}${ticks}`;
       } else {
         if (ann?.bold) text = `**${text}**`;
         if (ann?.italic) text = `*${text}*`;
@@ -182,12 +204,24 @@ function pageTitle(page: NotionPage): string {
   return "Untitled";
 }
 
-function propertyValue(prop: NotionProperty): string {
+function dateText(date: { start?: string | null; end?: string | null } | null | undefined): string {
+  if (!date?.start) return "";
+  return date.end ? `${date.start} → ${date.end}` : date.start;
+}
+
+function fileText(file: NotionFile, stableUrls: boolean): string {
+  const name = file.name?.trim() || "file";
+  const hosted = file.file?.url || "";
+  const url = file.external?.url || (stableUrls ? stableHostedUrl(hosted) : hosted);
+  return url ? `[${name}](${url})` : name;
+}
+
+function propertyValue(prop: NotionProperty, stableUrls = false): string {
   switch (prop.type) {
     case "title":
       return plainText(prop.title).trim();
     case "rich_text":
-      return plainText(prop.rich_text).trim();
+      return richTextToMarkdown(prop.rich_text).trim();
     case "status":
       return prop.status?.name?.trim() || "";
     case "select":
@@ -197,8 +231,7 @@ function propertyValue(prop: NotionProperty): string {
     case "people":
       return (prop.people || []).map((p) => p.name || "").filter(Boolean).join(", ");
     case "date":
-      if (!prop.date?.start) return "";
-      return prop.date.end ? `${prop.date.start} → ${prop.date.end}` : prop.date.start;
+      return dateText(prop.date);
     case "number":
       return prop.number != null ? String(prop.number) : "";
     case "checkbox":
@@ -218,17 +251,40 @@ function propertyValue(prop: NotionProperty): string {
       if (prop.formula.type === "boolean") return prop.formula.boolean ? "Yes" : "No";
       if (prop.formula.type === "date") return prop.formula.date?.start || "";
       return "";
+    case "files":
+      return (prop.files || []).map((file) => fileText(file, stableUrls)).filter(Boolean).join(", ");
+    case "relation": {
+      const ids = (prop.relation || []).map((relation) => relation.id).filter((id): id is string => !!id);
+      return ids.length ? `${ids.join(", ")}${prop.has_more ? ", …" : ""}` : "";
+    }
+    case "rollup": {
+      const rollup = prop.rollup;
+      if (!rollup) return "";
+      if (rollup.type === "number") return rollup.number != null ? String(rollup.number) : "";
+      if (rollup.type === "date") return dateText(rollup.date);
+      if (rollup.type === "array")
+        return (rollup.array || [])
+          .map((item) => propertyValue(item, stableUrls))
+          .filter(Boolean)
+          .join(", ");
+      return "";
+    }
     default:
       return "";
   }
 }
 
+const DONE_STATUSES = new Set(["done", "complete", "completed", "closed", "cancel", "canceled", "cancelled", "archived", "shipped", "resolved"]);
+const DOING_STATUSES = new Set(["in progress", "progress", "doing", "in review", "review", "active", "working", "in testing", "testing", "blocked"]);
+const NEW_STATUSES = new Set(["to do", "todo", "new", "not started", "backlog", "planned", "triage", "open", "unstarted"]);
+
 function statusCategoryOf(name: string): string {
-  const normalized = name.trim().toLowerCase();
+  const normalized = name.trim().toLowerCase().replace(/[ _-]+/g, " ");
   if (!normalized) return "";
-  if (/(done|complete|completed|closed|cancel|cancelled|canceled|archived|shipped|resolved)/.test(normalized)) return "done";
-  if (/(progress|doing|review|active|working|testing|blocked)/.test(normalized)) return "indeterminate";
-  return "new";
+  if (DONE_STATUSES.has(normalized)) return "done";
+  if (DOING_STATUSES.has(normalized)) return "indeterminate";
+  if (NEW_STATUSES.has(normalized)) return "new";
+  return "";
 }
 
 function findProperty(page: NotionPage, predicate: (name: string, prop: NotionProperty) => boolean): [string, NotionProperty] | undefined {
@@ -240,8 +296,7 @@ function summaryProperties(page: NotionPage) {
     findProperty(page, (_, p) => p.type === "status") ||
     findProperty(page, (name, p) => p.type === "select" && /^status$/i.test(name.trim()));
   const priority = findProperty(page, (name, p) => (p.type === "select" || p.type === "status") && /^priority$/i.test(name.trim()));
-  const assignee =
-    findProperty(page, (name, p) => p.type === "people" && /(assignee|owner|负责人)/i.test(name));
+  const assignee = findProperty(page, (name, p) => p.type === "people" && /^(?:assignee|owner|负责人)$/i.test(name.trim()));
   return { status, priority, assignee };
 }
 
@@ -280,6 +335,7 @@ async function databaseTitle(connection: StoredConnection, client: ReadOnlyHttp,
   const cached = databaseNames.get(cacheKey);
   if (cached && Date.now() - cached.at < CONTAINER_TTL_MS) return cached.name;
   let name = "";
+  let cacheable = false;
   try {
     if (parent?.data_source_id) {
       const dataSourceId = notionPageId(parent.data_source_id);
@@ -294,22 +350,24 @@ async function databaseTitle(connection: StoredConnection, client: ReadOnlyHttp,
           const { data: database } = await client.get<{ title?: RichText[] }>(`/v1/databases/${databaseId}`);
           const databaseName = plainText(database.title).trim();
           if (databaseName) name = databaseName;
+          cacheable = true;
         } catch {
-          // Keep the data source title (or no container) when only the container metadata is inaccessible.
+          // Return the data source fallback for this read, but retry the database title next time.
         }
-      }
+      } else cacheable = true;
     } else if (parent?.database_id) {
       const databaseId = notionPageId(parent.database_id);
       if (databaseId) {
         const { data: database } = await client.get<{ title?: RichText[] }>(`/v1/databases/${databaseId}`);
         name = plainText(database.title).trim();
+        cacheable = true;
       }
     }
   } catch {
     // Parent metadata is optional and a failed lookup must not poison the cache or fail the page read.
     return "";
   }
-  if (name) databaseNames.set(cacheKey, { name, at: Date.now() });
+  if (cacheable && name) databaseNames.set(cacheKey, { name, at: Date.now() });
   return name;
 }
 
@@ -432,7 +490,7 @@ function codeFence(code: string): string {
 function renderBlocks(blocks: readonly NotionBlock[], indent = "", stableUrls = false): string[] {
   const lines: string[] = [];
   let numbered = 0;
-  for (const block of blocks) {
+  for (const [index, block] of blocks.entries()) {
     const type = block.type || "";
     if (type !== "numbered_list_item") numbered = 0;
     const payload = (block[type] || {}) as {
@@ -449,7 +507,10 @@ function renderBlocks(blocks: readonly NotionBlock[], indent = "", stableUrls = 
     const text = richTextToMarkdown(payload.rich_text).trim();
     const children = block.children || [];
     if (type === "paragraph") {
-      if (text) lines.push(`${indent}${text}`);
+      if (text) {
+        lines.push(`${indent}${text}`);
+        if (index < blocks.length - 1) lines.push("");
+      }
       if (children.length) lines.push(...renderBlocks(children, `${indent}  `, stableUrls));
     } else if (type === "heading_1") {
       if (text) lines.push(`${indent}## ${text}`);
@@ -480,7 +541,7 @@ function renderBlocks(blocks: readonly NotionBlock[], indent = "", stableUrls = 
       const lang = payload.language && payload.language !== "plain text" ? payload.language : "";
       const code = plainText(payload.rich_text);
       const fence = codeFence(code);
-      lines.push(`${indent}${fence}${lang}`, code, `${indent}${fence}`);
+      lines.push(`${indent}${fence}${lang}`, ...code.split("\n").map((line) => `${indent}${line}`), `${indent}${fence}`);
     } else if (type === "divider") {
       lines.push(`${indent}---`);
     } else if (type === "equation") {
@@ -577,7 +638,7 @@ async function searchPages(connection: StoredConnection, fetchImpl: Fetch, query
   }));
 }
 
-function contentProperties(page: NotionPage): [string, string][] {
+function contentProperties(page: NotionPage, stableUrls = false): [string, string][] {
   const { status, priority, assignee } = summaryProperties(page);
   const skip = new Set([status?.[0], priority?.[0], assignee?.[0]].filter((name): name is string => !!name));
   const entries: [string, string][] = [];
@@ -585,7 +646,7 @@ function contentProperties(page: NotionPage): [string, string][] {
     if (!prop || prop.type === "title" || prop.type === "status") continue;
     if (skip.has(name)) continue;
     if (/^(status|priority)$/i.test(name.trim())) continue;
-    const value = propertyValue(prop);
+    const value = propertyValue(prop, stableUrls);
     if (value) entries.push([name, value]);
   }
   entries.sort(([a], [b]) => a.localeCompare(b));
@@ -643,7 +704,7 @@ export const notionAdapter: ConnectorAdapter = {
     if (commentsUnavailable) discussion.push("comments:unavailable");
     else if (commentsPartial) discussion.push(`comments:partial:${commentCursor || ""}`);
     const body = renderBlocks(blocks, "", true).join("\n");
-    const props = contentProperties(page);
+    const props = contentProperties(page, true);
     return withDiscussion(hash([pageTitle(page), props, body, discussion]), hash(discussion));
   },
   markdown(summary, full, limit) {
