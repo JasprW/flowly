@@ -22,9 +22,10 @@ const unsavedOperations = new Map<string, string>();
  * (docs/FORM-DRAFTS-SPEC.md). `key` null means no draft (Edit task). Each
  * time `active` turns on the draft is read again; until then `status` is
  * "loading" and the form should not render its fields. `imageLimit` is how
- * many images the form holds, so a merged draft never saves more than it shows.
+ * many images the form holds, so a merged draft never saves more than it shows;
+ * `promptImageLimit` is New task's separate limit for its instruction images.
  */
-export function useFormDraft(key: string | null, active = true, imageLimit = Number.POSITIVE_INFINITY) {
+export function useFormDraft(key: string | null, active = true, imageLimit = Number.POSITIVE_INFINITY, promptImageLimit?: number) {
   const read = useRpc(rpc.readFormDraft),
     save = useRpc(rpc.saveFormDraft),
     clearRpc = useRpc(rpc.clearFormDraft);
@@ -48,6 +49,7 @@ export function useFormDraft(key: string | null, active = true, imageLimit = Num
   const edits = useRef(new FailedLoadEdits()).current;
   // Saved images a merge left out to stay within imageLimit.
   const [leftOut, setLeftOut] = useState(0);
+  const [leftOutPrompt, setLeftOutPrompt] = useState(0);
   // Edits made after a failed load: closing keeps the form open for Retry or Close without saving.
   const [unsavedEdits, setUnsavedEdits] = useState(false);
   const statusRef = useRef(status);
@@ -68,6 +70,7 @@ export function useFormDraft(key: string | null, active = true, imageLimit = Num
     setUnsavedEdits(false);
     setStatus("loading");
     setLeftOut(0);
+    setLeftOutPrompt(0);
     setLoadError("");
     const id = ++loadId.current;
     const k = key;
@@ -75,10 +78,11 @@ export function useFormDraft(key: string | null, active = true, imageLimit = Num
     const apply = (result: Awaited<ReturnType<typeof read>>) => {
       if (!current()) return;
       saver.loaded(result.revision, result.draft?.images.map((i) => i.id) || []);
-      const merged = kept ? mergeAfterFailedLoad(result.draft, kept.typed, kept.base, imageLimit) : null;
+      const merged = kept ? mergeAfterFailedLoad(result.draft, kept.typed, kept.base, imageLimit, promptImageLimit) : null;
       // Restored: the form remounts from here and reports a new starting point.
       edits.reset();
       setLeftOut(merged?.leftOut ?? 0);
+      setLeftOutPrompt(merged?.leftOutPrompt ?? 0);
       if (merged) {
         setDraft({ revision: result.revision || 1, fields: merged.fields, images: merged.images.map((i) => ({ ...i })) });
         // Saved like any change; the merge holds everything the loaded draft had.
@@ -109,7 +113,7 @@ export function useFormDraft(key: string | null, active = true, imageLimit = Num
       setGeneration((g) => g + 1);
       setStatus("ready");
     }, fail);
-  }, [key, saver, imageLimit, edits]);
+  }, [key, saver, imageLimit, promptImageLimit, edits]);
   useEffect(() => {
     if (!active) return;
     load();
@@ -135,7 +139,9 @@ export function useFormDraft(key: string | null, active = true, imageLimit = Num
     loadError,
     saveState,
     leftOut,
+    leftOutPrompt,
     imageLimit,
+    promptImageLimit,
     /** Edits made after a failed load, which nothing has saved. */
     unsavedEdits,
     retryLoad: load,
@@ -237,13 +243,19 @@ export function useDraftChanges(draft: FormDraft, ready: boolean, fields: DraftS
  * which would remount the form under that create.
  */
 export function DraftNotice({ draft, onDiscardClose, busy = false }: { draft: FormDraft; onDiscardClose(): void; busy?: boolean }) {
-  const leftOut = draft.leftOut ? (
-    <Notice>
-      {tn(draft.leftOut, "{n} saved image was left out: this form holds at most {limit} images.", "{n} saved images were left out: this form holds at most {limit} images.", {
-        limit: draft.imageLimit,
-      })}
-    </Notice>
-  ) : null;
+  // New task has two image limits (description, instruction), so it names the field.
+  const split = draft.promptImageLimit !== undefined;
+  const notes = [
+    draft.leftOut
+      ? split
+        ? tn(draft.leftOut, "{n} saved description image was left out: the description holds at most {limit} images.", "{n} saved description images were left out: the description holds at most {limit} images.", { limit: draft.imageLimit })
+        : tn(draft.leftOut, "{n} saved image was left out: this form holds at most {limit} images.", "{n} saved images were left out: this form holds at most {limit} images.", { limit: draft.imageLimit })
+      : "",
+    draft.leftOutPrompt
+      ? tn(draft.leftOutPrompt, "{n} saved instruction image was left out: the instruction holds at most {limit} images.", "{n} saved instruction images were left out: the instruction holds at most {limit} images.", { limit: draft.promptImageLimit ?? 0 })
+      : "",
+  ].filter(Boolean);
+  const leftOut = notes.length ? <Notice>{notes.join(" ")}</Notice> : null;
   if (draft.status === "failed")
     return (
       <View style={{ gap: space[2] }}>

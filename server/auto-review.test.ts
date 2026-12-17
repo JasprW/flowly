@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "vitest";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentFixture } from "./agent-fixture";
@@ -8,12 +8,20 @@ import {
   AutoReviewService,
   changedRepos,
   commandApplies,
+  changedFrom,
+  contentDigest,
+  contentSnapshot,
+  runCheck,
   defaultGit,
   linkedHead,
   linkedRepos,
+  mayOmit,
   linkedReviewDiff,
   linkedShape,
   numstatShape,
+  pairingHistoryLimit,
+  readConversation,
+  pathsChangedSince,
   repoPath,
   reviewDiff,
   reviewShape,
@@ -24,8 +32,11 @@ import {
 } from "./auto-review";
 import { GuardrailsService } from "./guardrails";
 import { reviewPrompt } from "./review-session";
+import { AsyncQuestionTitles } from "./async-questions";
+import { ReviewSnapshots } from "./review-snapshots";
 import type { AgentService } from "./agent-service";
 import type { ChangeShape, Lane } from "../shared/model";
+import type { ConversationEntry } from "../shared/auto-review";
 import { emptyCounts, type CardItem, type GuardrailEntry } from "../shared/guardrails";
 import { projectLanes } from "../shared/lanes";
 import { attentionItems } from "../shared/attention";
@@ -90,7 +101,7 @@ async function setup(
     lanes?: Lane[];
     exits?: Record<string, number | "spawn" | "timeout">;
     llm?: LlmReview;
-    conversation?: () => Promise<string[] | null>;
+    conversation?: () => Promise<ConversationEntry[] | null>;
     entries?: GuardrailEntry[];
     items?: CardItem[];
     shape?: ChangeShape;
@@ -104,6 +115,10 @@ async function setup(
     real?: boolean;
     git?: Git;
     run?: RunCheck;
+    /** The fake diff's text, per call (the review session's input). */
+    diffText?: (since?: string) => string;
+    /** The card's workspace is a shared directory (not a worktree): commands then do not decide (§6.3 step 1). Default: the card's own worktree. */
+    shared?: boolean;
   } = {},
 ) {
   const x = await agentFixture();
@@ -133,7 +148,9 @@ async function setup(
     if (exit === "timeout") return { exitCode: null, timedOut: true, ms: 1, output: "slow" };
     return { exitCode: exit, timedOut: false, ms: 5, output: exit ? `\u001b[31mFAIL\u001b[0m expected 1 to be 2\n` : "ok\n" };
   };
-  const repo = { head: "aaaaaaaaaaaa" };
+  // `changed`: what `git diff <sha> --name-only -z` lists (paths that differ from the review start's commit).
+  const repo = { head: "aaaaaaaaaaaa", changed: [] as string[] };
+  const place = { shared: !!options.shared };
   const git: Git =
     options.git ??
     (options.real ? defaultGit : undefined) ??
@@ -141,13 +158,15 @@ async function setup(
       const key = args.join(" ");
       if (key === "rev-parse --short=12 HEAD") return repo.head;
       if (key === "rev-parse --abbrev-ref HEAD") return "main";
+      if (args[0] === "diff" && args.includes("--name-only")) return repo.changed.join("\0");
       return "";
     });
   const diffs: (string | undefined)[] = [];
   const bases: (string | undefined)[] = [];
   const sent: { agentId: string; text: string }[] = [];
-  const reviews = new AutoReviewService(x.store, {
-    workspace: async () => ({ directory: options.directory ?? x.a, worktree: false }),
+  // A plugin restart builds a new service on the same store (`restart`).
+  const make = () => new AutoReviewService(x.store, {
+    workspace: async () => ({ directory: options.directory ?? x.a, worktree: !place.shared }),
     sessionBusy: async (agentId) => x.actors[agentId]?.status === "running",
     sessionLive: async (agentId) => !!x.actors[agentId] && !x.actors[agentId]!.archivedAt,
     send: async (message) => {
@@ -164,15 +183,21 @@ async function setup(
           diff: async (_dir: string, since?: string, baseRef?: string) => {
             diffs.push(since);
             bases.push(baseRef);
-            return "diff --git a/x b/x";
+            return options.diffText ? options.diffText(since) : "diff --git a/x b/x";
           },
           shape: async (_dir: string, baseRef?: string) => (bases.push(baseRef), { shape: options.shape ?? { files: 1, lines: 10, size: "s" as const }, paths: new Set(options.paths ?? ["src/a.ts"]) }),
         }),
     exists: options.exists ?? (async () => false),
   });
+  let reviews = make();
+  x.store.onReviewStop = (taskId) => reviews.stop(taskId);
   let delivering: Promise<void> = Promise.resolve();
   x.service.onDelivered = (delivery, paseo) => {
     delivering = reviews.delivered(delivery, paseo);
+  };
+  const restart = () => {
+    reviews = make();
+    return reviews;
   };
   /** Moves the card to `stage` and then delivers it, as the agent; waits for the review. */
   const deliver = async (stage?: "design" | "development" | "test", extra: Record<string, unknown> = {}) => {
@@ -194,8 +219,12 @@ async function setup(
     x.store.mutate((b) => {
       x.store.event(b, { taskId: "t", actor: "system", action: "agent.turn_started", agentId: "actor" });
     });
+  const turnEnded = (byUser?: boolean) =>
+    x.store.mutate((b) => {
+      x.store.event(b, { taskId: "t", actor: "system", action: "agent.turn_ended", agentId: "actor", ...(byUser === undefined ? {} : { byUser }) });
+    });
   const entry = async (id: string) => (await guardrails.store.read()).entries.find((e) => e.id === id)!;
-  return { ...x, reviews, guardrails, sent, runs, exits, repo, diffs, bases, deliver, turnStarted, entry, setDuring: (fn: () => Promise<void>) => (during = fn) };
+  return { ...x, get reviews() { return reviews; }, restart, guardrails, sent, runs, exits, repo, place, diffs, bases, deliver, turnStarted, turnEnded, entry, setDuring: (fn: () => Promise<void>) => (during = fn) };
 }
 
 const card = async (x: { store: { read(): Promise<import("../shared/model").Board> } }) => (await x.store.read()).tasks[0]!;
@@ -227,7 +256,7 @@ test("a passing review leaves the card in In review; a person's move into In rev
   const board = await x.deliver("development");
   const task = board.tasks[0]!;
   expect(task.status).toBe("in_review");
-  expect(task.review).toMatchObject({ state: "passed", round: 1, maxRounds: 2, shared: true, trigger: { agentId: "actor", from: "development" }, shape: { files: 1, lines: 10, size: "s" }, model: "claude/haiku" });
+  expect(task.review).toMatchObject({ state: "passed", round: 1, maxRounds: 2, shared: false, trigger: { agentId: "actor", from: "development" }, shape: { files: 1, lines: 10, size: "s" }, model: "claude/haiku" });
   expect(task.review!.items).toEqual([
     { id: "tests", kind: "command", name: "Tests", gating: true, state: "passed", argv: ["npm", "test"], exitCode: 0, ms: 5 },
     expect.objectContaining({ id: "goal", kind: "goal", name: "Does what you asked", gating: true, state: "passed" }),
@@ -317,14 +346,24 @@ test("R2: past maxRounds the card goes to Blocked without another message; maxRo
   expect(board.tasks[0]).toMatchObject({ status: "in_review", review: { state: "failed" } });
 });
 
-test("a person's message or move between deliveries starts the count again", async () => {
+test("a person's message between deliveries starts the count again; a background wake-up does not (§3.3)", async () => {
   const x = await setup({ exits: { "npm test": 1 }, maxRounds: 1 });
   await x.deliver("development");
-  // The rework turn and a second turn the user started.
+  // The rework turn, then a second turn the user started.
   await x.turnStarted();
+  await x.turnEnded(true);
   await x.turnStarted();
-  const board = await x.deliver();
+  await x.turnEnded(true);
+  let board = await x.deliver();
   expect(board.tasks[0]).toMatchObject({ status: "development", review: { state: "rework", round: 1 } });
+  expect(x.sent).toHaveLength(2);
+  // The rework turn, then a turn a background task woke (byUser false): the round goes on and reaches the limit.
+  await x.turnStarted();
+  await x.turnEnded(true);
+  await x.turnStarted();
+  await x.turnEnded(false);
+  board = await x.deliver();
+  expect(board.tasks[0]).toMatchObject({ status: "blocked", review: { state: "failed", round: 2 } });
   expect(x.sent).toHaveLength(2);
 });
 
@@ -390,7 +429,8 @@ test("Rerun from Blocked after a failed review: moves to In review and waits in 
   expect(task).toMatchObject({ status: "in_review", revision: revision + 1, reviewWaiting: { agentId: "actor", from: "development" } });
   expect(task.reviewWaiting!.eventId).toMatch(/^rerun:/);
   expect(reviewSignal(task)).toBeNull();
-  await expect(x.reviews.rerun("t", x.paseo)).rejects.toThrow(/waiting to start/);
+  // Refused while the first is queued or already running (whichever check the timing reaches first).
+  await expect(x.reviews.rerun("t", x.paseo)).rejects.toThrow(/waiting to start|already running/);
   const board = await x.store.read();
   expect(board.events.filter((e) => e.action === "status_changed").at(-1)).toMatchObject({ actor: "human", from: "blocked", to: "in_review", note: "Rerun auto review" });
   await x.reviews.idle();
@@ -782,7 +822,8 @@ test("a fast review computes immediately but sends rework only after the deliver
   const review = x.reviews.turnEnded("actor", x.paseo, recorded);
   try {
     await reworked;
-    expect(x.runs).toEqual(["npm test"]);
+    // The failed command ran once more at the same commit (§6.3 step 1) and failed again.
+    expect(x.runs).toEqual(["npm test", "npm test"]);
     expect(x.sent).toEqual([]);
     await x.store.mutate((b) => {
       x.store.event(b, { taskId: "t", actor: "system", action: "agent.turn_ended", agentId: "actor", model: "codex/test", pick: 0, byUser: true });
@@ -854,6 +895,13 @@ test("runCheck runs an argument array without a shell: exit code, output tail, t
   expect(slow.timedOut).toBe(true);
   const missing = await runCheck(["flowly-no-such-command-xyz"], process.cwd(), 5_000);
   expect(missing.spawnError).toMatch(/ENOENT/);
+  // Stopped before it started: nothing is spawned.
+  const controller = new AbortController();
+  controller.abort();
+  const marker = join(tmpdir(), `flowly-runcheck-${process.pid}-${Date.now()}`);
+  const stopped = await runCheck([process.execPath, "-e", `require("fs").writeFileSync(${JSON.stringify(marker)}, "x")`], process.cwd(), 5_000, controller.signal);
+  expect(stopped).toMatchObject({ exitCode: null, spawnError: "Stopped." });
+  expect(existsSync(marker)).toBe(false);
 });
 
 test("recover: a review left running by a restart becomes unavailable", async () => {
@@ -973,7 +1021,7 @@ test("B1: a fail without evidence becomes na; a file in the diff, an existing re
   expect(items[1]).toMatchObject({ file: "src/a.ts", line: 3 });
   expect(items[3]).toMatchObject({ quote: "add a Rerun button" });
   // The rework message uses the user's words for guidelines.
-  expect(x.sent[0]!.text).toContain('✗ "quote of g-diff" — Wrong here. (src/a.ts:3) [id: g-diff]');
+  expect(x.sent[0]!.text).toContain('✗ [major] "quote of g-diff" — Wrong here. (src/a.ts:3) [id: g-diff]');
 });
 
 test("round 2 reads only the changes since the previous delivery and keeps what passed before (§6.3)", async () => {
@@ -1007,13 +1055,13 @@ test("round 2 reads only the changes since the previous delivery and keeps what 
   expect(x.diffs.at(-1)).toBeUndefined();
 });
 
-test("disputes: only failed findings of the latest review, kept on the card, judged as disputed next time (§6.1, B7)", async () => {
+test("disputes: only failed findings of the latest review, kept on the card; the disputed check is judged again with the dispute (§6.1, E1)", async () => {
   let seen: LlmReviewInput | undefined;
   let round = 0;
   const llm: LlmReview = async (input) => {
     seen = input;
     round++;
-    return { model: "m", verdicts: input.checks.map((c) => ({ id: c.id, verdict: round === 1 && c.id === "g1" ? ("fail" as const) : ("pass" as const), detail: "d", file: "src/a.ts" })) };
+    return { model: "m", verdicts: input.checks.map((c) => ({ id: c.id, verdict: round === 1 && c.id === "g1" ? ("fail" as const) : ("pass" as const), detail: round === 1 ? "No zh-TW entry." : "d", file: "src/a.ts", line: 3 })) };
   };
   const x = await setup({ entries: [command("tests", ["npm", "test"]), guideline("g1", "Rule one")], llm });
   await x.deliver("development");
@@ -1030,27 +1078,664 @@ test("disputes: only failed findings of the latest review, kept on the card, jud
   const before = (await card(x)).revision;
   const board = await x.deliver(undefined, { disputes: [{ id: "g1", reason: "This card does not touch UI text." }] });
   const task = board.tasks[0]!;
-  expect(task.disputes).toEqual([{ id: "g1", kind: "guideline", name: "Rule one", reason: "This card does not touch UI text.", round: 1, at: expect.any(String) }]);
-  // Not judged again: recorded as disputed with the agent's reason; the review passes.
-  expect(seen!.checks.map((c) => c.id)).toEqual(["goal"]);
-  expect(task.review!.items.find((i) => i.id === "g1")).toMatchObject({ state: "disputed", disputeReason: "This card does not touch UI text.", gating: true });
+  // The dispute keeps the finding and the commit it failed on.
+  expect(task.disputes).toEqual([
+    { id: "g1", kind: "guideline", name: "Rule one", reason: "This card does not touch UI text.", round: 1, at: expect.any(String), sha: "aaaaaaaaaaaa", finding: "No zh-TW entry. (src/a.ts:3)" },
+  ]);
+  // Judged again, with the finding and the agent's reason; the reviewer accepts it here.
+  expect(seen!.checks.find((c) => c.id === "g1")).toMatchObject({ dispute: { finding: "No zh-TW entry. (src/a.ts:3)", reason: "This card does not touch UI text.", round: 1 } });
+  expect(task.review!.items.find((i) => i.id === "g1")).toMatchObject({ state: "passed", disputeReason: "This card does not touch UI text.", gating: true });
   expect(task.review).toMatchObject({ state: "passed", round: 2 });
   // The delivery's own revision bump only; the dispute itself adds none.
   expect(task.revision).toBe(before + 1);
   // A disputed finding is not "caught" when it later passes.
   expect((await x.entry("g1")).counts.caught).toBe(0);
-  // Sending the same dispute again is idempotent (the reason is updated).
+  // Sending the same dispute again is idempotent (the reason is updated; it did not fail again, so the finding stays).
   await x.store.mutate((b) => {
     b.tasks[0]!.status = "development";
   });
   ctx = await x.service.get(x.identity);
   await x.service.write(x.identity, "status", { ...input(ctx, "Again"), status: "in_review", disputes: [{ id: "g1", reason: "Still not UI." }] });
   await x.reviews.idle();
-  expect((await card(x)).disputes).toEqual([expect.objectContaining({ id: "g1", reason: "Still not UI.", round: 1 })]);
+  expect((await card(x)).disputes).toEqual([expect.objectContaining({ id: "g1", reason: "Still not UI.", round: 1, finding: "No zh-TW entry. (src/a.ts:3)" })]);
   // Done: the dispute still stands, so it counts as a misfire and is cleared (§6.6).
   await x.guardrails.finishTask("t");
   expect((await x.entry("g1")).counts.misfire).toBe(1);
   expect((await card(x)).disputes).toBeUndefined();
+});
+
+test("a disputed goal is still judged on every later delivery; failing again ends the dispute (§6.3, E1)", async () => {
+  const inputs: LlmReviewInput[] = [];
+  const goalVerdicts: ("pass" | "fail")[] = ["fail", "fail", "pass"];
+  const llm: LlmReview = async (input) => {
+    inputs.push(input);
+    const verdict = goalVerdicts[inputs.length - 1]!;
+    return { model: "m", verdicts: input.checks.map((c) => ({ id: c.id, verdict, detail: `Round ${inputs.length}: no Rerun button.`, quote: "Add a Rerun button" })) };
+  };
+  const x = await setup({ llm, maxRounds: 3, conversation: async () => ["Add a Rerun button."] });
+  await x.deliver("development");
+  expect((await card(x)).review).toMatchObject({ state: "rework" });
+  await x.turnStarted();
+  x.repo.head = "bbbbbbbbbbbb";
+  let board = await x.deliver(undefined, { disputes: [{ id: "goal", reason: "The user dropped the Rerun button." }] });
+  // The goal was judged again, not skipped as disputed; the reviewer saw the finding and the reason.
+  expect(inputs).toHaveLength(2);
+  expect(inputs[1]!.checks.map((c) => c.id)).toEqual(["goal"]);
+  expect(inputs[1]!.checks[0]).toMatchObject({ dispute: { reason: "The user dropped the Rerun button.", round: 1, finding: "Round 1: no Rerun button." } });
+  expect(reviewPrompt(inputs[1]!)).toContain('disputed: the round 1 finding was "Round 1: no Rerun button."');
+  expect(reviewPrompt(inputs[1]!)).toContain("agent's reason: The user dropped the Rerun button.");
+  expect(reviewPrompt(inputs[1]!)).toContain("unless you have new evidence");
+  // It failed again: the review sends the card back and the dispute ends.
+  expect(board.tasks[0]!.review).toMatchObject({ state: "rework", round: 2 });
+  expect(board.tasks[0]!.review!.items.find((i) => i.id === "goal")).toMatchObject({ state: "failed", disputeReason: "The user dropped the Rerun button." });
+  expect(board.tasks[0]!.disputes).toBeUndefined();
+  // The next delivery judges the goal again, with no dispute to show.
+  await x.turnStarted();
+  board = await x.deliver();
+  expect(inputs).toHaveLength(3);
+  expect(inputs[2]!.checks.map((c) => c.id)).toEqual(["goal"]);
+  expect(inputs[2]!.checks[0]!.dispute).toBeUndefined();
+  expect(board.tasks[0]!.review).toMatchObject({ state: "passed", round: 3 });
+});
+
+test("a check still disputed needs a new verdict in every rework round; it does not inherit its earlier pass (§6.3 step 2, E1)", async () => {
+  const inputs: LlmReviewInput[] = [];
+  const llm: LlmReview = async (input) => {
+    inputs.push(input);
+    const n = inputs.length;
+    // Round 1: goal fails. Round 2: goal passes, g1 fails. Round 3: the reviewer leaves the goal out.
+    const verdicts = input.checks
+      .filter((c) => !(n === 3 && c.id === "goal"))
+      .map((c) => ({ id: c.id, verdict: (n === 1 && c.id === "goal") || (n === 2 && c.id === "g1") ? ("fail" as const) : ("pass" as const), detail: `Round ${n}.`, file: "src/a.ts" }));
+    return { model: "m", verdicts };
+  };
+  // Each round's diff touches src/a.ts, so g1's round 2 fail is a regression of that round (§3.6), not demoted.
+  const x = await setup({ entries: [guideline("g1", "Rule one")], llm, maxRounds: 3, diffText: () => "diff --git a/src/a.ts b/src/a.ts\n+x" });
+  await mkdir(join(x.a, "src"), { recursive: true });
+  await writeFile(join(x.a, "src/a.ts"), "round 1");
+  await x.deliver("development");
+  await x.turnStarted();
+  x.repo.head = "bbbbbbbbbbbb";
+  await writeFile(join(x.a, "src/a.ts"), "round 2");
+  let board = await x.deliver(undefined, { disputes: [{ id: "goal", reason: "The user changed the request." }] });
+  expect(board.tasks[0]!.review).toMatchObject({ state: "rework", round: 2 });
+  expect(board.tasks[0]!.review!.items.find((i) => i.id === "goal")).toMatchObject({ state: "passed" });
+  expect(board.tasks[0]!.disputes).toEqual([expect.objectContaining({ id: "goal" })]);
+  await x.turnStarted();
+  x.repo.head = "cccccccccccc";
+  await writeFile(join(x.a, "src/a.ts"), "round 3");
+  board = await x.deliver();
+  // Round 3 is incremental and still shows the dispute; the prompt asks for a verdict on it.
+  expect(inputs[2]).toMatchObject({ incremental: true });
+  expect(inputs[2]!.checks.find((c) => c.id === "goal")).toMatchObject({ previous: { state: "passed" }, dispute: { reason: "The user changed the request." }, verdict: "required" });
+  // g1 failed in round 2 (not minor), so it is required too.
+  expect(inputs[2]!.checks.find((c) => c.id === "g1")).toMatchObject({ verdict: "required" });
+  expect(reviewPrompt(inputs[2]!)).toMatch(/- id: goal[\s\S]*?verdict: required/);
+  // Left out, it does not keep its round 2 pass.
+  expect(board.tasks[0]!.review!.items.find((i) => i.id === "goal")).toMatchObject({ state: "unavailable", reason: "The review session gave no verdict for this check." });
+  expect(board.tasks[0]!.review!.items.find((i) => i.id === "g1")).toMatchObject({ state: "passed" });
+});
+
+test("a disputed command is skipped only at the commit it failed on; new code runs and decides it again (§6.3 step 1, E1)", async () => {
+  const x = await setup({ exits: { "npm test": 1 }, maxRounds: 3 });
+  await x.deliver("development");
+  expect((await card(x)).review).toMatchObject({ state: "rework" });
+  await x.turnStarted();
+  // Same commit: not run, recorded as disputed; the review session still judges the goal.
+  const runs = x.runs.length;
+  let board = await x.deliver(undefined, { disputes: [{ id: "tests", reason: "Fails on the machine's load, not this change." }] });
+  expect(board.tasks[0]!.disputes).toEqual([expect.objectContaining({ id: "tests", sha: "aaaaaaaaaaaa", finding: "exited 1" })]);
+  expect(x.runs).toHaveLength(runs);
+  expect(board.tasks[0]!.review!.items.find((i) => i.id === "tests")).toMatchObject({ state: "disputed", disputeReason: "Fails on the machine's load, not this change." });
+  expect(board.tasks[0]!.review!.items.find((i) => i.id === "goal")).toMatchObject({ state: "passed" });
+  expect(board.tasks[0]!.review).toMatchObject({ state: "passed" });
+  // New commit: it runs (and is retried once), fails, sends the card back and ends the dispute.
+  await x.store.mutate((b) => {
+    b.tasks[0]!.status = "development";
+  });
+  x.repo.head = "cccccccccccc";
+  board = await x.deliver();
+  expect(x.runs).toHaveLength(runs + 2);
+  expect(board.tasks[0]!.review!.items.find((i) => i.id === "tests")).toMatchObject({ state: "failed", exitCode: 1 });
+  expect(board.tasks[0]!.review!.state).toBe("rework");
+  expect(board.tasks[0]!.disputes).toBeUndefined();
+});
+
+test("a disputed command that the user edits runs again at the same commit: the dispute was about the old command (§6.3 step 1, E1)", async () => {
+  const x = await setup({ exits: { "npm test": 1 }, maxRounds: 3 });
+  await x.deliver("development");
+  await x.turnStarted();
+  let board = await x.deliver(undefined, { disputes: [{ id: "tests", reason: "The command itself is wrong." }] });
+  expect(board.tasks[0]!.disputes).toEqual([expect.objectContaining({ id: "tests", sha: "aaaaaaaaaaaa", argv: ["npm", "test"] })]);
+  expect(board.tasks[0]!.review!.items.find((i) => i.id === "tests")).toMatchObject({ state: "disputed" });
+  // The user fixes the command; the code did not change.
+  await x.guardrails.store.update((state) => {
+    state.entries.find((e) => e.id === "tests")!.argv = ["npm", "run", "test"];
+    return { value: undefined, changed: true };
+  });
+  await x.store.mutate((b) => {
+    b.tasks[0]!.status = "development";
+  });
+  const runs = x.runs.length;
+  board = await x.deliver();
+  expect(x.runs.slice(runs)).toEqual(["npm run test"]);
+  expect(board.tasks[0]!.review!.items.find((i) => i.id === "tests")).toMatchObject({ state: "passed", argv: ["npm", "run", "test"] });
+  expect(board.tasks[0]!.review).toMatchObject({ state: "passed" });
+});
+
+test("a command disputed from a worktree still runs when the same commit is delivered from a shared directory (§6.3 step 1)", async () => {
+  const x = await setup({ exits: { "npm test": 1 }, maxRounds: 3 });
+  await x.deliver("development");
+  await x.turnStarted();
+  let board = await x.deliver(undefined, { disputes: [{ id: "tests", reason: "Load." }] });
+  expect(board.tasks[0]!.review!.items.find((i) => i.id === "tests")).toMatchObject({ state: "disputed" });
+  // Same sha, now in a shared directory: the command does not decide, so the dispute does not skip it and its result shows.
+  await x.store.mutate((b) => {
+    b.tasks[0]!.status = "development";
+  });
+  x.place.shared = true;
+  const runs = x.runs.length;
+  board = await x.deliver();
+  expect(x.runs).toHaveLength(runs + 1);
+  expect(board.tasks[0]!.review!.items.find((i) => i.id === "tests")).toMatchObject({ state: "failed", gating: false, exitCode: 1 });
+  expect(board.tasks[0]!.review).toMatchObject({ state: "passed", shared: true });
+  // A failure that decided nothing does not end the dispute: back in the worktree at the same sha it is skipped again.
+  expect(board.tasks[0]!.disputes).toEqual([expect.objectContaining({ id: "tests" })]);
+});
+
+test("in a shared directory commands run and show their result but never send the card back (§6.3 step 1, E3)", async () => {
+  let seen: LlmReviewInput | undefined;
+  const x = await setup({
+    shared: true,
+    exits: { "npm test": 1 },
+    llm: async (input) => {
+      seen = input;
+      return passAll(input, x.paseo);
+    },
+  });
+  const board = await x.deliver("development");
+  const review = board.tasks[0]!.review!;
+  expect(board.tasks[0]!.status).toBe("in_review");
+  expect(review).toMatchObject({ state: "passed", shared: true });
+  // Shown, not deciding, and not retried; the review session ran anyway (D9 counts only deciding commands).
+  expect(review.items.find((i) => i.id === "tests")).toMatchObject({ state: "failed", gating: false, exitCode: 1 });
+  expect(x.runs).toEqual(["npm test"]);
+  expect(review.items.find((i) => i.id === "goal")).toMatchObject({ state: "passed" });
+  expect(x.sent).toEqual([]);
+  expect(seen!.commands).toEqual(["Tests: failed (ran in a shared directory; does not decide)"]);
+  expect(reviewPrompt(seen!)).toContain("do not decide this review");
+  // It decided nothing, so it cannot be disputed (a later delivery from a worktree at the same sha must still run it).
+  await x.store.mutate((b) => {
+    b.tasks[0]!.status = "development";
+  });
+  const ctx = await x.service.get(x.identity);
+  const refused = await x.service.write(x.identity, "status", { ...input(ctx, "Delivered"), status: "in_review", disputes: [{ id: "tests", reason: "Load." }] }).catch((e) => e);
+  expect(refused).toMatchObject({ code: "INVALID_INPUT" });
+  expect(String(refused.message)).toContain("(it has none)");
+  expect((await card(x)).disputes).toBeUndefined();
+  // A shared failure that passes later was never sent back, so it is not "caught" (§6.6).
+  x.exits["npm test"] = 0;
+  await x.deliver();
+  expect((await x.entry("tests")).counts).toMatchObject({ caught: 0, reviews: 2 });
+});
+
+test("a deciding command that fails runs once more at the same commit: a pass then is flaky, not a rework (§6.3 step 1, E3)", async () => {
+  let calls = 0;
+  const x = await setup({
+    run: async () => (++calls === 1 ? { exitCode: 1, timedOut: false, ms: 4, output: "Timeout in vitest worker\n" } : { exitCode: 0, timedOut: false, ms: 6, output: "ok\n" }),
+  });
+  const board = await x.deliver("development");
+  const review = board.tasks[0]!.review!;
+  expect(calls).toBe(2);
+  expect(review).toMatchObject({ state: "passed" });
+  expect(review.items.find((i) => i.id === "tests")).toMatchObject({
+    state: "passed",
+    flaky: true,
+    ms: 10,
+    tail: "Timeout in vitest worker",
+    reason: "Failed once and passed when run again at the same commit.",
+  });
+  expect(x.sent).toEqual([]);
+  expect(board.tasks[0]!.status).toBe("in_review");
+  // get_task shows it.
+  const ctx = await x.service.get(x.identity);
+  expect(ctx.review!.items.find((i) => i.id === "tests")).toMatchObject({ state: "passed", flaky: true });
+});
+
+test("a rerun that times out or cannot start keeps the first failure: the card goes back for rework (§6.3 step 1, E3)", async () => {
+  for (const second of [
+    { exitCode: null, timedOut: true, ms: 7, output: "slow\n" },
+    { exitCode: null, timedOut: false, spawnError: "spawn npm ENOENT", ms: 7, output: "" },
+  ]) {
+    let calls = 0;
+    const x = await setup({ run: async () => (++calls === 1 ? { exitCode: 1, timedOut: false, ms: 4, output: "FAIL a.test.ts\n" } : second) });
+    const board = await x.deliver("development");
+    expect(calls).toBe(2);
+    expect(board.tasks[0]!.review).toMatchObject({ state: "rework" });
+    const item = board.tasks[0]!.review!.items.find((i) => i.id === "tests")!;
+    expect(item).toMatchObject({ state: "failed", exitCode: 1, ms: 11, tail: "FAIL a.test.ts" });
+    expect(item.flaky).toBeUndefined();
+    expect(item.timedOut).toBeUndefined();
+  }
+});
+
+test("a failed command is not retried when the commit changed meanwhile (§6.3 step 1)", async () => {
+  let calls = 0;
+  const x = await setup({ exits: { "npm test": 1 } });
+  x.setDuring(async () => {
+    if (++calls === 1) x.repo.head = "dddddddddddd";
+  });
+  const board = await x.deliver("development");
+  expect(x.runs).toEqual(["npm test"]);
+  // Only the commit changed, not the content (AUTO-REVIEW-SPEC §3.6), so the first failure stands.
+  expect(board.tasks[0]!.review!.state).toBe("rework");
+});
+
+test("the review reads answers given in question tools as what the user said, in time order with the messages (§4.2, E2)", async () => {
+  const timelines: Record<string, { timestamp: string; item: Record<string, unknown> }[]> = {
+    a1: [
+      { timestamp: "2026-11-26T10:00:00.000Z", item: { type: "user_message", text: "Add a Rerun button to failed checks." } },
+      {
+        timestamp: "2026-11-26T10:01:00.000Z",
+        item: {
+          type: "tool_call",
+          name: "AskUserQuestion",
+          callId: "c1",
+          status: "completed",
+          detail: {
+            input: { questions: [{ question: "Where should Rerun go?", header: "Place", options: [{ label: "Drawer" }, { label: "Card" }] }] },
+            output: 'User has answered your questions: "Where should Rerun go?"="Drawer only". You can now continue.',
+          },
+        },
+      },
+      { timestamp: "2026-11-26T10:03:00.000Z", item: { type: "user_message", text: "[Flowly auto review · rework 1/2]\nfix it" } },
+    ],
+    a2: [{ timestamp: "2026-11-26T10:02:00.000Z", item: { type: "user_message", text: "Answers to your questions:\n\nKeep the old label?\nNo" } }],
+    other: [{ timestamp: "2026-11-26T09:00:00.000Z", item: { type: "user_message", text: "Another card's message" } }],
+  };
+  const agents = [
+    { id: "a1", workspaceId: "w" },
+    { id: "a2", workspaceId: "w" },
+    { id: "other", workspaceId: "elsewhere" },
+  ];
+  const paseo = {
+    agents: {
+      list: async () => ({ entries: agents.map((agent) => ({ agent })), pageInfo: {} }),
+      ref: (id: string) => ({ timeline: { refetch: async () => ({ entries: timelines[id] ?? [] }) } }),
+    },
+  } as unknown as Parameters<typeof readConversation>[1];
+  const said = await readConversation({ workspaceId: "w" }, paseo);
+  expect(said).toEqual([
+    "Add a Rerun button to failed checks.",
+    { ask: "Where should Rerun go?", answer: "Drawer only" },
+    "Answers to your questions:\n\nKeep the old label?\nNo",
+  ]);
+  // It reaches the review session's input and counts as a source for quoted evidence.
+  let seen: LlmReviewInput | undefined;
+  const x = await setup({
+    conversation: async () => said,
+    llm: async (input) => {
+      seen = input;
+      return { model: "m", verdicts: [{ id: "goal", verdict: "fail", detail: "Rerun must stay in the drawer.", quote: "Drawer only" }] };
+    },
+  });
+  const board = await x.deliver("development");
+  expect(seen!.conversation).toContainEqual({ ask: "Where should Rerun go?", answer: "Drawer only" });
+  expect(reviewPrompt(seen!)).toContain('[2] Answered the agent\'s question: "Where should Rerun go?" → Drawer only');
+  expect(board.tasks[0]!.review!.items.find((i) => i.id === "goal")).toMatchObject({ state: "failed", quote: "Drawer only" });
+});
+
+/**
+ * A session timeline, one second per entry from 10:00:00: a string is a user message, `{ said, at }` one at that time,
+ * `{ asked }` the request_user_input_async tool call of that call id.
+ */
+type CodexLine = string | { asked: string } | { said: string; at: string };
+const codexTimeline = (lines: readonly CodexLine[]) =>
+  lines.map((line, i) => ({
+    timestamp: typeof line === "object" && "said" in line ? line.at : `2026-11-26T10:00:${String(i).padStart(2, "0")}.000Z`,
+    item:
+      typeof line === "string"
+        ? { type: "user_message", text: line }
+        : "said" in line
+          ? { type: "user_message", text: line.said }
+          : { type: "tool_call", name: "request_user_input_async", callId: line.asked, status: "completed", detail: { type: "plain_text", text: "Question" } },
+  }));
+/**
+ * The async question hooks as Paseo calls them (§4.2 ⑤⑥): a question is asked at 09:59:00 and the timeline epoch read
+ * then ("e1" unless given, `null` for a read that never finished, `at` for when it finished), and every answer is seen at
+ * 10:00:05, seconds from the messages Paseo sent for them.
+ */
+function codexHooks() {
+  let now = 0;
+  const q = new AsyncQuestionTitles(() => now);
+  const request = (agentId: string, callId: string, titles: string[], read: { epoch?: string | null; at?: string } = {}) => {
+    now = Date.parse("2026-11-26T09:59:00.000Z");
+    q.remember(agentId, { id: `permission-${callId}`, name: "request_user_input_async", kind: "question", input: { questions: titles.map((question, i) => ({ id: String(i), header: `Question ${i + 1}`, question })) } });
+    if (read.at) now = Date.parse(read.at);
+    if (read.epoch !== null) q.askedIn(agentId, `permission-${callId}`, read.epoch ?? "e1");
+  };
+  const answer = (agentId: string, callId: string, answers: string[]) => {
+    now = Date.parse("2026-11-26T10:00:05.000Z");
+    return q.resolved(agentId, `permission-${callId}`, { behavior: "allow", updatedInput: { answers: Object.fromEntries(answers.map((a, i) => [`Question ${i + 1}`, a])) } });
+  };
+  return { q, request, answer };
+}
+
+test("a Codex answers message is read as the answers of the call it was sent for, and stays whole without it, from readConversation through the quote check (§4.2, E2)", async () => {
+  // Paseo keeps request_user_input_async questions and answers in the timeline only as plain text; Flowly takes the
+  // titles from the permission request and the answers from the resolution of the request actually answered.
+  const hooks = codexHooks();
+  const q = hooks.q;
+  const request = (agentId: string, callId: string, ...titles: string[]) => hooks.request(agentId, callId, titles);
+  const answer = (agentId: string, callId: string, ...answers: string[]) => hooks.answer(agentId, callId, answers);
+  // Two questions, then a single question with the same title as the first; the user answers the earlier call.
+  request("a1", "two", "Which label?", "Should the drawer keep the old label,\nor follow the card?");
+  request("a1", "one", "Which label?");
+  answer("a1", "two", 'Keep "Retry" on the card.\n\nRename the drawer one to "Rerun".', "Follow the card");
+  const two = 'Answers to your questions:\n\nWhich label?\nKeep "Retry" on the card.\n\nRename the drawer one to "Rerun".\n\nShould the drawer keep the old label,\nor follow the card?\nFollow the card';
+  // Later the single question is answered too, with a blank line followed by exactly two lines.
+  answer("a1", "one", "Keep the card as it is.\n\nIn the drawer:\nrename Retry to Rerun");
+  const one = "Answers to your questions:\n\nWhich label?\nKeep the card as it is.\n\nIn the drawer:\nrename Retry to Rerun";
+  const paseo = (texts: string[], agentId = "a1") =>
+    ({
+      agents: {
+        list: async () => ({ entries: [{ agent: { id: agentId, workspaceId: "w" } }], pageInfo: {} }),
+        ref: () => ({ timeline: { refetch: async () => ({ epoch: "e1", hasOlder: false, entries: codexTimeline([{ asked: "two" }, { asked: "one" }, ...texts]) }) } }),
+      },
+    }) as unknown as Parameters<typeof readConversation>[1];
+  const read = (texts: string[], agentId?: string) => readConversation({ workspaceId: "w" }, paseo(texts, agentId), (id) => q.session(id));
+  expect(await read([two, one])).toEqual([
+    { ask: "Which label?", answer: 'Keep "Retry" on the card.\n\nRename the drawer one to "Rerun".' },
+    // The question is context: its line break is folded like any other in the review input.
+    { ask: "Should the drawer keep the old label, or follow the card?", answer: "Follow the card" },
+    { ask: "Which label?", answer: "Keep the card as it is.\n\nIn the drawer:\nrename Retry to Rerun" },
+  ]);
+  // Without the answered call (another session, or a plugin reload since) the message stays the user's whole message.
+  expect(await read([two], "a2")).toEqual([two]);
+  expect(await readConversation({ workspaceId: "w" }, paseo([two]))).toEqual([two]);
+
+  let seen: LlmReviewInput | undefined;
+  const judged = async (quote: string, texts: string[], agentId?: string) => {
+    const x = await setup({
+      conversation: () => read(texts, agentId),
+      llm: async (input) => {
+        seen = input;
+        return { model: "m", verdicts: [{ id: "goal", verdict: "fail", detail: "Wrong.", quote }] };
+      },
+    });
+    return (await x.deliver("development")).tasks[0]!.review!.items.find((i) => i.id === "goal");
+  };
+  const none = { state: "na", reason: "no evidence" };
+  // Both answers of the earlier call reach the same review session's input, each with its own question.
+  await judged("Follow the card", [two]);
+  expect(seen!.conversation).toEqual([
+    { ask: "Which label?", answer: 'Keep "Retry" on the card.\n\nRename the drawer one to "Rerun".' },
+    { ask: "Should the drawer keep the old label, or follow the card?", answer: "Follow the card" },
+  ]);
+  expect(reviewPrompt(seen!)).toContain('Answered the agent\'s question: "Should the drawer keep the old label, or follow the card?" → Follow the card');
+  // Every line of both answers is evidence; no line of the second question is.
+  expect(await judged('Rename the drawer one to "Rerun"', [two])).toMatchObject({ state: "failed", quote: 'Rename the drawer one to "Rerun"' });
+  expect(await judged('Keep "Retry" on the card', [two])).toMatchObject({ state: "failed", quote: 'Keep "Retry" on the card' });
+  expect(await judged("Follow the card", [two])).toMatchObject({ state: "failed", quote: "Follow the card" });
+  expect(await judged("Should the drawer keep the old label", [two])).toMatchObject(none);
+  expect(await judged("or follow the card?", [two])).toMatchObject(none);
+  expect(await judged("Which label", [two])).toMatchObject(none);
+  expect(await judged("In the drawer:", [one])).toMatchObject({ state: "failed", quote: "In the drawer:" });
+  // Without it nothing the user wrote is lost: the whole message is a quote source.
+  expect(await judged("Follow the card", [two], "a2")).toMatchObject({ state: "failed", quote: "Follow the card" });
+});
+
+test("two answered Codex calls that build the same message text are paired with their messages in order only when certain, otherwise kept whole (§4.2, E2)", async () => {
+  // Call A asks two questions; call B later asks one with A's first title, and its multi-line answer reads like A's
+  // whole answer, so both answers messages are the same text.
+  const hooks = codexHooks();
+  const q = hooks.q;
+  const request = (callId: string, ...titles: string[]) => hooks.request("a1", callId, titles);
+  const answer = (callId: string, ...answers: string[]) => hooks.answer("a1", callId, answers);
+  request("A", "Which label?", "Where?");
+  request("B", "Which label?");
+  answer("A", "Rerun", "Drawer only");
+  answer("B", "Rerun\n\nWhere?\nDrawer only");
+  const same = "Answers to your questions:\n\nWhich label?\nRerun\n\nWhere?\nDrawer only";
+  expect(q.answers("a1").map((a) => a.message)).toEqual([same, same]);
+  // `hasOlder` false: the read holds the whole timeline; true: older entries lie before the window; "missing": Paseo
+  // left it out, which may also mean older entries.
+  // `epoch`: the timeline's now; the hooks read "e1" when each question is asked, and a rewind since gives a new one.
+  const paseo = (lines: CodexLine[], hasOlder: boolean | "missing", epoch: string) =>
+    ({
+      agents: {
+        list: async () => ({ entries: [{ agent: { id: "a1", workspaceId: "w" } }], pageInfo: {} }),
+        ref: () => ({ timeline: { refetch: async () => ({ epoch, ...(hasOlder === "missing" ? {} : { hasOlder }), entries: codexTimeline(lines) }) } }),
+      },
+    }) as unknown as Parameters<typeof readConversation>[1];
+  const read = (lines: CodexLine[], hasOlder: boolean | "missing" = false, epoch = "e1", held: AsyncQuestionTitles = q) =>
+    readConversation({ workspaceId: "w" }, paseo(lines, hasOlder, epoch), (id) => held.session(id));
+  const a = [
+    { ask: "Which label?", answer: "Rerun" },
+    { ask: "Where?", answer: "Drawer only" },
+  ];
+  const b = { ask: "Which label?", answer: "Rerun\n\nWhere?\nDrawer only" };
+  // The earlier message is A's two answers, the later one B's single answer.
+  expect(await read([{ asked: "A" }, same, { asked: "B" }, "Thanks", same])).toEqual([...a, "Thanks", b]);
+  // The session was rewound to before B: B's call and message are gone from the whole timeline, though the hooks
+  // recorded B's answer. The message left is A's, both answers kept.
+  expect(await read([{ asked: "A" }, same])).toEqual(a);
+  expect(await read([{ asked: "A" }, same, "Thanks"])).toEqual([...a, "Thanks"]);
+  // A rewind that removed B's answer but kept its question: two calls, one message, not certain whose; it stays whole.
+  expect(await read([{ asked: "A" }, { asked: "B" }, same])).toEqual([same]);
+  // The read window cut off A's question and kept both answers: A may sit before the window, so neither is paired.
+  expect(await read([{ asked: "B" }, same, same], true)).toEqual([same, same]);
+  expect(await read([{ asked: "B" }, "Thanks", same], true)).toEqual(["Thanks", same]);
+  // A message whose call is in no timeline read stays the user's whole message.
+  expect(await read([same])).toEqual([same]);
+  expect(await read([same], true)).toEqual([same]);
+  // A page without `hasOlder` may have older entries; with no start cursor to page back from, nothing is paired.
+  expect(await read([{ asked: "A" }, same], "missing")).toEqual([same]);
+  // Only the exact text Paseo sends is paired: a trailing line break makes it the user's own message (the review input
+  // trims it like any message).
+  expect(await read([{ asked: "A" }, `${same}\n`])).toEqual([same]);
+  // A rewind kept A's question and removed its answer, and the user sent the same text again in a new turn 30 seconds
+  // after the answer: the rewind gave the timeline a new epoch, so the source is not certain and it stays whole.
+  expect(await read([{ asked: "A" }, { said: same, at: "2026-11-26T10:00:35.000Z" }], false, "e2")).toEqual([same]);
+  expect(await read([{ asked: "A" }, same], false, "e2")).toEqual([same]);
+  // A page without an epoch is not certain either.
+  expect(await read([{ asked: "A" }, same], false, "")).toEqual([same]);
+  // The epoch is the one read when A was asked, never one read after the answer, which a rewind may already have
+  // replaced. A read that had not finished by the answer, or finished only after the message, proves nothing.
+  const late = codexHooks();
+  late.request("a1", "A", ["Which label?", "Where?"], { epoch: null });
+  late.answer("a1", "A", ["Rerun", "Drawer only"]);
+  late.q.askedIn("a1", "permission-A", "e1");
+  expect(await read([{ asked: "A" }, same], false, "e1", late.q)).toEqual([same]);
+  const slow = codexHooks();
+  slow.request("a1", "A", ["Which label?", "Where?"], { at: "2026-11-26T10:00:03.000Z" });
+  slow.answer("a1", "A", ["Rerun", "Drawer only"]);
+  expect(await read([{ asked: "A" }, same], false, "e1", slow.q)).toEqual([same]);
+  expect(await read([{ asked: "A" }, "Thanks", "Thanks", "Thanks", same], false, "e1", slow.q)).toEqual(["Thanks", "Thanks", "Thanks", ...a]);
+  // Typed again 20 minutes later: not A's answers message.
+  const retyped = { said: same, at: "2026-11-26T10:20:00.000Z" };
+  expect(await read([{ asked: "A" }, retyped])).toEqual([same]);
+  // A's answer kept and B's removed, then retyped: B's message is far from B's answer, so neither text is paired.
+  expect(await read([{ asked: "A" }, same, { asked: "B" }, retyped])).toEqual([same, same]);
+  // Paseo may record the message shortly before the hook sees the answer (a steered turn) or after it (a new turn):
+  // within a minute either way it is paired; 61 seconds or an unreadable time is not.
+  expect(await read([{ asked: "A" }, { said: same, at: "2026-11-26T09:59:40.000Z" }])).toEqual(a);
+  expect(await read([{ asked: "A" }, { said: same, at: "2026-11-26T10:01:05.000Z" }])).toEqual(a);
+  expect(await read([{ asked: "A" }, { said: same, at: "2026-11-26T10:01:06.000Z" }])).toEqual([same]);
+  expect(await read([{ asked: "A" }, { said: same, at: "" }])).toEqual([same]);
+
+  let seen: LlmReviewInput | undefined;
+  const judged = async (quote: string, lines: CodexLine[] = [{ asked: "A" }, same, { asked: "B" }, same]) => {
+    const x = await setup({
+      conversation: () => read(lines),
+      llm: async (input) => {
+        seen = input;
+        return { model: "m", verdicts: [{ id: "goal", verdict: "fail", detail: "Wrong.", quote }] };
+      },
+    });
+    return (await x.deliver("development")).tasks[0]!.review!.items.find((i) => i.id === "goal");
+  };
+  expect(await judged("Drawer only")).toMatchObject({ state: "failed", quote: "Drawer only" });
+  expect(seen!.conversation).toEqual([...a, b]);
+  // A's titles are questions; only B's answer, which the user typed, contains "Where?" as their own words.
+  expect(await judged("Which label")).toMatchObject({ state: "na", reason: "no evidence" });
+  // After the rewind A's message is not read as B's answer: A's second title is a question, not the user's words.
+  const rewound: CodexLine[] = [{ asked: "A" }, same];
+  expect(await judged("Drawer only", rewound)).toMatchObject({ state: "failed", quote: "Drawer only" });
+  expect(seen!.conversation).toEqual(a);
+  expect(await judged("Where?", rewound)).toMatchObject({ state: "na", reason: "no evidence" });
+  expect(await judged("Which label", rewound)).toMatchObject({ state: "na", reason: "no evidence" });
+  // When the pairing is not certain the message is never read as B's single answer; it reaches the review whole.
+  for (const [lines, hasOlder] of [
+    [[{ asked: "A" }, { asked: "B" }, same], false],
+    [[{ asked: "B" }, same, same], true],
+  ] as const) {
+    seen = undefined;
+    const x = await setup({
+      conversation: () => read([...lines], hasOlder),
+      llm: async (input) => {
+        seen = input;
+        return { model: "m", verdicts: [{ id: "goal", verdict: "fail", detail: "Wrong.", quote: "Drawer only" }] };
+      },
+    });
+    await x.deliver("development");
+    expect(seen!.conversation).not.toContainEqual(b);
+    expect((seen!.conversation ?? []).every((entry) => entry === same)).toBe(true);
+    expect(seen!.conversation?.length).toBeGreaterThan(0);
+  }
+});
+
+test("a Codex answers message whose owner is not certain (a call from before a plugin reload, a message older than the call, a start out of reach) stays whole; a partial read pages back to the start (§4.2, E2)", async () => {
+  const same = "Answers to your questions:\n\nWhich label?\nRerun\n\nWhere?\nDrawer only";
+  const a = [
+    { ask: "Which label?", answer: "Rerun" },
+    { ask: "Where?", answer: "Drawer only" },
+  ];
+  const b = { ask: "Which label?", answer: "Rerun\n\nWhere?\nDrawer only" };
+  const questions = (...calls: [string, string[], string[]][]) => {
+    const hooks = codexHooks();
+    for (const [callId, titles] of calls) hooks.request("a1", callId, titles);
+    for (const [callId, , answers] of calls) hooks.answer("a1", callId, answers);
+    return hooks.q;
+  };
+  const A: [string, string[], string[]] = ["A", ["Which label?", "Where?"], ["Rerun", "Drawer only"]];
+  const B: [string, string[], string[]] = ["B", ["Which label?"], ["Rerun\n\nWhere?\nDrawer only"]];
+  type Line = string | { asked: string };
+  // `pages`: the timeline from its start, one page per element; the review reads the last one first and pages back.
+  const read = async (q: AsyncQuestionTitles, pages: Line[][], options: { epochChange?: boolean } = {}) => {
+    const all = codexTimeline(pages.flat());
+    const ranges: [number, number][] = [];
+    let from = 0;
+    for (const page of pages) {
+      ranges.push([from, from + page.length]);
+      from += page.length;
+    }
+    const pageAt = (n: number) => ({
+      epoch: options.epochChange && n < pages.length - 1 ? "e2" : "e1",
+      hasOlder: n > 0,
+      startCursor: n > 0 ? { epoch: "e1", seq: n } : null,
+      entries: all.slice(ranges[n]![0], ranges[n]![1]),
+    });
+    const calls: unknown[] = [];
+    const paseo = {
+      agents: {
+        list: async () => ({ entries: [{ agent: { id: "a1", workspaceId: "w" } }], pageInfo: {} }),
+        ref: () => ({
+          timeline: {
+            refetch: async (o: { direction: string; cursor?: { seq: number } }) => {
+              calls.push(o);
+              return o.direction === "before" ? pageAt(o.cursor!.seq - 1) : pageAt(pages.length - 1);
+            },
+          },
+        }),
+      },
+    } as unknown as Parameters<typeof readConversation>[1];
+    return { said: await readConversation({ workspaceId: "w" }, paseo, (id) => q.session(id)), reads: calls.length };
+  };
+
+  // A was answered before a plugin reload, so the hooks know only B; a rewind then removed B's answer and kept its question.
+  const onlyB = questions(B);
+  expect((await read(onlyB, [[{ asked: "A" }, same, { asked: "B" }]])).said).toEqual([same]);
+  // The message comes after B's question but A, asked before it and unknown to the hooks, may have sent it.
+  expect((await read(onlyB, [[{ asked: "A" }, { asked: "B" }, same]])).said).toEqual([same]);
+  // With both calls known, the same timeline is certain.
+  const both = questions(A, B);
+  expect((await read(both, [[{ asked: "A" }, same, { asked: "B" }, same]])).said).toEqual([...a, b]);
+  // A message older than the only call that built its text is not that call's.
+  expect((await read(both, [[same, { asked: "A" }, { asked: "B" }, same]])).said).toEqual([same, same]);
+  // A dismissed call is known: it sent nothing, so it does not block the answers after it.
+  const withDismissed = questions(A);
+  withDismissed.remember("a1", { id: "permission-D", name: "request_user_input_async", kind: "question", input: { questions: [{ id: "0", header: "Question 1", question: "Skip?" }] } });
+  withDismissed.resolved("a1", "permission-D", { behavior: "deny" });
+  expect((await read(withDismissed, [[{ asked: "D" }, { asked: "A" }, same]])).said).toEqual(a);
+
+  // A partial read pages back to the session's start to see every question call first.
+  const paged = await read(both, [[{ asked: "A" }], [same, { asked: "B" }], ["Thanks", same]]);
+  expect(paged.said).toEqual(["Thanks", b]);
+  expect(paged.reads).toBe(3);
+  // The window cut off A's question and kept both answers: read back to A, both are paired.
+  expect((await read(both, [[{ asked: "A" }, { asked: "B" }], [same, same]])).said).toEqual([...a, b]);
+  // Before the reload: paging back finds A, unknown to the hooks, so the message stays whole.
+  expect((await read(onlyB, [[{ asked: "A" }, same], [{ asked: "B" }, "Thanks", same]])).said).toEqual(["Thanks", same]);
+  // The timeline changed while paging back: nothing is paired.
+  expect((await read(both, [[{ asked: "A" }, { asked: "B" }], [same, same]], { epochChange: true })).said).toEqual([same, same]);
+  // No answers message to pair: the review does not page back.
+  expect((await read(both, [[{ asked: "A" }], ["Thanks"]])).reads).toBe(1);
+  // Paging back reads at most `pairingHistoryLimit` entries before the tail page, entries without an item included, and
+  // never asks for more than is left; reaching the start at exactly the limit still pairs.
+  const far = async (older: number) => {
+    const [askA, message] = codexTimeline([{ asked: "A" }, same]);
+    const all = [askA!, ...Array.from({ length: older - 1 }, () => ({})), message!];
+    const limits: number[] = [];
+    const page = (end: number, limit: number) => {
+      const start = Math.max(0, end - limit);
+      return { epoch: "e1", hasOlder: start > 0, startCursor: start > 0 ? { epoch: "e1", seq: start } : null, entries: all.slice(start, end) };
+    };
+    const paseo = {
+      agents: {
+        list: async () => ({ entries: [{ agent: { id: "a1", workspaceId: "w" } }], pageInfo: {} }),
+        ref: () => ({
+          timeline: {
+            refetch: async (o: { direction: string; limit: number; cursor?: { seq: number } }) => {
+              if (o.direction !== "before") return page(all.length, 1);
+              limits.push(o.limit);
+              return page(o.cursor!.seq, o.limit);
+            },
+          },
+        }),
+      },
+    } as unknown as Parameters<typeof readConversation>[1];
+    return { said: await readConversation({ workspaceId: "w" }, paseo, (id) => both.session(id)), asked: limits.reduce((n, l) => n + l, 0) };
+  };
+  expect(await far(pairingHistoryLimit)).toEqual({ said: a, asked: pairingHistoryLimit });
+  expect(await far(pairingHistoryLimit + 1)).toEqual({ said: [same], asked: pairingHistoryLimit });
+
+  // The reviewer's input never holds B's single answer for A's message, and A's second title is not B's answer.
+  let seen: LlmReviewInput | undefined;
+  const x = await setup({
+    conversation: async () => (await read(onlyB, [[{ asked: "A" }, same, { asked: "B" }]])).said,
+    llm: async (input) => {
+      seen = input;
+      return { model: "m", verdicts: [{ id: "goal", verdict: "fail", detail: "Wrong.", quote: "Drawer only" }] };
+    },
+  });
+  await x.deliver("development");
+  expect(seen!.conversation).toEqual([same]);
+});
+
+test("only the user's answer in a question tool counts as quoted evidence, not the agent's question (§4.2, B1)", async () => {
+  let said: ConversationEntry[] = [{ ask: "Should I add a rerun button?", answer: "No" }];
+  const run = async (quote: string) => {
+    const x = await setup({ conversation: async () => said, llm: async () => ({ model: "m", verdicts: [{ id: "goal", verdict: "fail", detail: "Wrong.", quote }] }) });
+    return (await x.deliver("development")).tasks[0]!.review!.items.find((i) => i.id === "goal");
+  };
+  expect(await run("add a rerun button")).toMatchObject({ state: "na", reason: "no evidence" });
+  expect(await run("No")).toMatchObject({ state: "failed", quote: "No" });
+  // An answer with an arrow in it is quoted whole: any part of it is evidence, the question never is.
+  said = [{ ask: "What should the button say?", answer: 'Rename "Retry" → "Rerun" in the drawer' }];
+  expect(await run('Rename "Retry"')).toMatchObject({ state: "failed", quote: 'Rename "Retry"' });
+  expect(await run('"Rerun" in the drawer')).toMatchObject({ state: "failed" });
+  expect(await run("What should the button say")).toMatchObject({ state: "na", reason: "no evidence" });
 });
 
 test("signals at review end: reviews and passes counted; two misfires in 30 days pause a guideline with an event (§6.6, §6.7)", async () => {
@@ -1091,6 +1776,9 @@ test("the delivery's shape from git --numstat: files, changed lines (binary 0), 
   expect(shape).toEqual({ files: 3, lines: 56, size: "m" });
   expect([...paths].sort()).toEqual(["logo.png", "src/a.ts", "src/new/b.ts"]);
   expect(numstatShape("").shape).toEqual({ files: 0, lines: 0, size: "s" });
+  expect([...numstatShape('1\t0\t"\\350\\257\\264\\346\\230\\216.ts"\n').paths]).toEqual(["说明.ts"]);
+  // A name that itself starts and ends with quotes is decoded once, keeping them.
+  expect([...numstatShape('1\t0\t"\\"\\350\\257\\264\\346\\230\\216.ts\\""\n').paths]).toEqual(['"说明.ts"']);
   expect(numstatShape("500\t1\tbig.ts").shape.size).toBe("l");
   expect(repoPath("/w", "./src/a.ts")).toBe("src/a.ts");
   expect(repoPath("/w", "/w/src/a.ts")).toBe("src/a.ts");
@@ -1285,6 +1973,45 @@ test("linked root review: shape from both repositories, commands per repository,
   expect(x.sent.at(-1)!.text).toContain("Admin/src/app.ts:1");
 }, 20_000);
 
+test("linked root rework: a repository linked after the previous review counts in full as this round's change, even past its diff share (§3.6)", async () => {
+  const { root, base, git } = await linkedRoot();
+  await writeFile(join(base, "repos/smith/src/app.ts"), "export const a = 2;\n");
+  let round = 0;
+  const seen: LlmReviewInput[] = [];
+  const x = await setup({
+    directory: root,
+    run: async () => ({ exitCode: 0, timedOut: false, ms: 1, output: "" }),
+    git: defaultGit,
+    entries: [],
+    maxRounds: 3,
+    exists: async (path) => existsSync(path),
+    llm: async (input) => {
+      seen.push(input);
+      round++;
+      if (round === 1) return { model: "m", verdicts: [{ id: "goal", verdict: "fail", severity: "major", detail: "Still returns 2 in SMITH.", file: "SMITH/src/app.ts", line: 1 }] };
+      return { model: "m", verdicts: [{ id: "goal", verdict: "fail", severity: "major", detail: "The new extra module never exports its handler.", file: "Extra/src/z.ts", line: 1 }] };
+    },
+  });
+  expect((await x.deliver("development")).tasks[0]!.review).toMatchObject({ state: "rework", round: 1 });
+  // A third repository is linked between the rounds; its first file is large enough to push src/z.ts out of its share.
+  const extra = join(base, "repos/extra");
+  await mkdir(join(extra, "src"), { recursive: true });
+  await git(extra, "init", "-q", "-b", "main");
+  await writeFile(join(extra, "a-big.ts"), "x\n");
+  await git(extra, "add", ".");
+  await git(extra, "commit", "-q", "-m", "init");
+  await writeFile(join(extra, "a-big.ts"), `${"const filler = 1;\n".repeat(3000)}`);
+  await writeFile(join(extra, "src/z.ts"), "export const handler = 0;\n");
+  await symlink(extra, join(root, "Extra"), "dir");
+  await x.turnStarted();
+  const review = (await x.deliver()).tasks[0]!.review!;
+  expect(seen[1]!.diff).toContain("[Extra: diff truncated]");
+  expect(seen[1]!.diff).not.toContain("Extra/src/z.ts");
+  expect(seen[1]!.changedThisRound).toContain("Extra/src/z.ts");
+  expect(review).toMatchObject({ state: "rework", round: 2 });
+  expect(review.items.find((i) => i.id === "goal")).toMatchObject({ state: "failed", severity: "major", file: "Extra/src/z.ts" });
+}, 20_000);
+
 test("linked root review: a command that fails in one repository fails, with that repository's output", async () => {
   const { root, base } = await linkedRoot();
   await writeFile(join(base, "repos/admin/src/app.ts"), "export const a = 2;\n");
@@ -1295,7 +2022,8 @@ test("linked root review: a command that fails in one repository fails, with tha
     run: async (_argv, cwd) => (cwd.endsWith("SMITH") ? { exitCode: 1, timedOut: false, ms: 3, output: "FAIL smith.test.ts\n" } : { exitCode: 0, timedOut: false, ms: 2, output: "" }),
   });
   const review = (await x.deliver("development")).tasks[0]!.review!;
-  expect(review.items.find((i) => i.id === "tests")).toMatchObject({ state: "failed", exitCode: 1, ms: 5, detail: "Ran in Admin, SMITH." });
+  // Run twice (failed, then the same commit again): the time is both runs together.
+  expect(review.items.find((i) => i.id === "tests")).toMatchObject({ state: "failed", exitCode: 1, ms: 10, detail: "Ran in Admin, SMITH." });
   expect(review.items.find((i) => i.id === "tests")!.tail).toContain("[SMITH]");
   expect(review.items.find((i) => i.id === "goal")).toMatchObject({ state: "skipped" });
 }, 20_000);
@@ -1325,6 +2053,30 @@ test("linked root diff: a large change in one repository cannot push the others 
   expect(diff).toContain("[Admin: diff truncated]");
   expect(diff).toContain("## Repository SMITH (its paths start with SMITH/)");
   expect(diff).toContain("diff --git a/SMITH/src/app.ts b/SMITH/src/app.ts");
+}, 20_000);
+
+test("a rework round lists every path changed since the previous commit, past the cut diff: NUL-separated, untracked too (§3.6)", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "flowly-changed-since-"));
+  try {
+    const git = (...args: string[]) => defaultGit(dir, ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", ...args]);
+    await git("init", "-q", "-b", "main");
+    await writeFile(join(dir, "a.ts"), "1\n");
+    await writeFile(join(dir, "说明.md"), "1\n");
+    await git("add", ".");
+    await git("commit", "-q", "-m", "init");
+    const since = (await git("rev-parse", "HEAD")).trim();
+    await writeFile(join(dir, "big.ts"), "x".repeat(200_000));
+    await git("add", "big.ts");
+    await git("commit", "-q", "-m", "big");
+    await writeFile(join(dir, "说明.md"), "2\n");
+    await writeFile(join(dir, "new file.ts"), "n\n");
+    expect([...(await pathsChangedSince(dir, since))].sort()).toEqual(["big.ts", "new file.ts", "说明.md"]);
+    expect([...(await pathsChangedSince(dir, since, defaultGit, "repo/"))].sort()).toEqual(["repo/big.ts", "repo/new file.ts", "repo/说明.md"]);
+    // Not a commit id: nothing is listed (and nothing is run).
+    expect((await pathsChangedSince(dir, "--output=x")).size).toBe(0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }, 20_000);
 
 /** The fixture workspace as a git repository with a worktree on `feat/wt` that changed a file, committed and not. */
@@ -1385,6 +2137,43 @@ test("a delivery that names a worktree is reviewed there: commands, diff since t
   // Kept on the review, so a later Rerun still names it even after the delivery event is trimmed.
   expect(again.worktree).toBe(worktree);
   expect(cwds).toEqual([worktree]);
+}, 20_000);
+
+test("rounds used up on a worktree card: delivering it again in In review with its worktree, after a person stepped in, is reviewed there from round 1 (§3.3, §3.4)", async () => {
+  const cwds: string[] = [];
+  const x = await setup({
+    real: true,
+    maxRounds: 0,
+    run: async (argv, cwd) => (cwds.push(cwd), { exitCode: 1, timedOut: false, ms: 2, output: "fail" }),
+  });
+  const { worktree } = await workspaceWithWorktree(x.a, x.root);
+  let board = await x.deliver("development", { worktree: "feat/wt" });
+  expect(board.tasks[0]!.review).toMatchObject({ state: "failed", round: 1, worktree });
+  const first = board.tasks[0]!.review!.startedAt;
+  const before = cwds.length;
+  // A background wake-up delivers again: skipped, the card stays in In review.
+  await x.turnStarted();
+  await x.turnEnded(false);
+  board = await x.deliver("development", { worktree: "feat/wt" });
+  const ran = cwds.length;
+  expect(board.tasks[0]).toMatchObject({ status: "in_review", review: { state: "failed", startedAt: first } });
+  expect(ran).toBe(before);
+  // A person's message; the agent delivers again from In review, naming its worktree: accepted and reviewed there.
+  await x.turnStarted();
+  await x.turnEnded(true);
+  board = await x.deliver(undefined, { worktree: "feat/wt" });
+  expect(board.events.findLast((e) => e.action === "progress_reported")!.worktree).toBe(worktree);
+  expect(board.tasks[0]!.review).toMatchObject({ state: "failed", round: 1, worktree, shared: false });
+  expect(board.tasks[0]!.review!.startedAt).not.toBe(first);
+  expect(cwds.length).toBeGreaterThan(ran);
+  expect(new Set(cwds)).toEqual(new Set([worktree]));
+  // A same-status write that is not such a delivery still refuses a worktree.
+  const y = await setup({ real: true, run: async () => ({ exitCode: 0, timedOut: false, ms: 2, output: "" }) });
+  await workspaceWithWorktree(y.a, y.root);
+  await y.deliver("development", { worktree: "feat/wt" });
+  expect((await card(y)).review).toMatchObject({ state: "passed" });
+  const ctx = await y.service.get(y.identity);
+  await expect(y.service.write(y.identity, "status", { ...input(ctx, "again"), status: "in_review", nextMoves: [], worktree: "feat/wt" })).rejects.toThrow(/worktree is only valid/);
 }, 20_000);
 
 test("restart recovery keeps the waiting worktree after its delivery event is trimmed; Rerun checks that worktree", async () => {
@@ -1463,7 +2252,7 @@ test("a delivery with this repository's PR and no worktree is reviewed in the wo
 
 test("a PR whose head is in several worktrees, or of another repository, changes nothing: the workspace is reviewed (§3.4)", async () => {
   const cwds: string[] = [];
-  const x = await setup({ real: true, run: async (argv, cwd) => (cwds.push(cwd), { exitCode: 0, timedOut: false, ms: 2, output: "" }) });
+  const x = await setup({ real: true, shared: true, run: async (argv, cwd) => (cwds.push(cwd), { exitCode: 0, timedOut: false, ms: 2, output: "" }) });
   const { worktree, git } = await workspaceWithWorktree(x.a, x.root);
   await withPullRequest(x, worktree, git);
   // Another repository's PR: nothing found.
@@ -1477,3 +2266,691 @@ test("a PR whose head is in several worktrees, or of another repository, changes
   expect(board.tasks[0]!.review!.worktree).toBeUndefined();
   expect(cwds.every((c) => c === x.a)).toBe(true);
 }, 20_000);
+
+
+// ---- Convergence (AUTO-REVIEW-SPEC §3.6, 2026-11-26) --------------------------------------------------------------
+
+const verdicts = (list: Awaited<ReturnType<LlmReview>>["verdicts"]): LlmReview => async (input) => ({
+  model: "m",
+  verdicts: input.checks.map((c) => list.find((v) => v.id === c.id) ?? { id: c.id, verdict: "pass" as const, detail: "Fine." }),
+});
+
+test("severity: a minor fail passes the review, shows on the item and counts as na for guardrails; a major one sends rework", async () => {
+  const x = await setup({ entries: [guideline("g1", "Clear wording")], llm: verdicts([{ id: "g1", verdict: "fail", severity: "minor", detail: "One label could be shorter.", file: "src/a.ts" }]) });
+  let board = await x.deliver("development");
+  expect(board.tasks[0]).toMatchObject({ status: "in_review", review: { state: "passed" } });
+  expect(board.tasks[0]!.review!.items.find((i) => i.id === "g1")).toMatchObject({ state: "failed", severity: "minor" });
+  expect(board.events.filter((e) => e.action === "review_finished").at(-1)!.results!.find((r) => r.id === "g1")).toMatchObject({ state: "failed", severity: "minor" });
+  const z = await setup({ llm: verdicts([{ id: "goal", verdict: "needs_user", severity: "minor", detail: "Someone could try it on a phone later." }]) });
+  const minorAsk = await z.deliver("development");
+  expect(minorAsk.events.filter((e) => e.action === "review_finished").at(-1)!.results!.find((r) => r.id === "goal")).toMatchObject({ state: "needs_user", severity: "minor" });
+  expect(x.sent).toEqual([]);
+  expect((await x.entry("g1")).counts).toMatchObject({ reviews: 1, passes: 1 });
+
+  const y = await setup({ entries: [guideline("g1", "Clear wording")], llm: verdicts([{ id: "g1", verdict: "fail", severity: "major", detail: "Wrong text.", file: "src/a.ts" }]) });
+  board = await y.deliver("development");
+  expect(board.tasks[0]).toMatchObject({ status: "development", review: { state: "rework" } });
+  expect(y.sent[0]!.text).toContain('✗ [major] "quote of g1" — Wrong text. (src/a.ts) [id: g1]');
+});
+
+test("needs_user: no rework, the card stays in In review, Attention says what to do; without detail it is na (§3.2, §9.4)", async () => {
+  const x = await setup({ llm: verdicts([{ id: "goal", verdict: "needs_user", severity: "major", detail: "Install the build on the phone and confirm the picker opens." }]) });
+  const board = await x.deliver("development");
+  const task = board.tasks[0]!;
+  expect(task).toMatchObject({ status: "in_review", review: { state: "needs_user", round: 1, reason: "Does what you asked: Install the build on the phone and confirm the picker opens." } });
+  expect(task.review!.items.find((i) => i.id === "goal")).toMatchObject({ state: "needs_user", severity: "major" });
+  expect(x.sent).toEqual([]);
+  expect(board.events.filter((e) => e.rule === "R1" || e.rule === "R2")).toEqual([]);
+  expect(attentionItems(board, [] as never, [], false)[0]).toMatchObject({ review: "needs_user" });
+  // The delivering turn's end, recorded after the review finished, keeps it.
+  await x.turnEnded(true);
+  expect(attentionItems(await x.store.read(), [] as never, [], false)).toHaveLength(1);
+  // A background wake (a turn no person started) keeps it; the turn a person's message started ends it.
+  await x.turnStarted();
+  await x.turnEnded(false);
+  expect(attentionItems(await x.store.read(), [] as never, [], false)).toHaveLength(1);
+  await x.turnStarted();
+  await x.turnEnded(true);
+  expect(attentionItems(await x.store.read(), [] as never, [], false)).toEqual([]);
+
+  const y = await setup({ llm: verdicts([{ id: "goal", verdict: "needs_user", detail: "  " }]) });
+  const other = (await y.deliver("development")).tasks[0]!;
+  expect(other.review).toMatchObject({ state: "passed" });
+  expect(other.review!.items.find((i) => i.id === "goal")).toMatchObject({ state: "na", reason: "no detail" });
+});
+
+test("a decisive fail with needs_user: rework lists both apart", async () => {
+  const x = await setup({
+    entries: [guideline("g1", "Tests for new rules")],
+    llm: verdicts([
+      { id: "g1", verdict: "fail", detail: "No test.", file: "src/a.ts" },
+      { id: "goal", verdict: "needs_user", detail: "Ask the API team for a key." },
+    ]),
+  });
+  const board = await x.deliver("development");
+  expect(board.tasks[0]).toMatchObject({ status: "development", review: { state: "rework" } });
+  expect(x.sent[0]!.text).toContain("Needs the user (do not work around these; mention them in your delivery note):\n? Does what you asked — Ask the API team for a key. [id: goal]");
+});
+
+test("rework round: a fail of what passed before must cite a file this round changed, else it is minor (§3.6)", async () => {
+  let round = 0;
+  const seen: LlmReviewInput[] = [];
+  const llm: LlmReview = async (input) => {
+    round++;
+    seen.push(input);
+    if (round === 1) return { model: "m", verdicts: [{ id: "goal", verdict: "fail", severity: "blocker", detail: "Missing.", file: "src/a.ts" }, { id: "g1", verdict: "pass", detail: "ok" }] };
+    if (round === 2) return { model: "m", verdicts: [{ id: "goal", verdict: "pass", detail: "Fixed." }, { id: "g1", verdict: "fail", detail: "New nit elsewhere.", file: "src/a.ts" }] };
+    return { model: "m", verdicts: [{ id: "goal", verdict: "pass", detail: "Fixed." }, { id: "g1", verdict: "fail", detail: "Broke it here.", file: "src/b.ts" }] };
+  };
+  const x = await setup({ entries: [guideline("g1", "i18n everywhere")], llm, paths: ["src/a.ts", "src/b.ts"], diffText: (since) => (since ? "diff --git a/src/b.ts b/src/b.ts\n+x" : "diff --git a/src/a.ts b/src/a.ts\n+x") });
+  await mkdir(join(x.a, "src"), { recursive: true });
+  await writeFile(join(x.a, "src/a.ts"), "one");
+  await x.deliver("development");
+  await x.turnStarted();
+  await writeFile(join(x.a, "src/b.ts"), "this round");
+  let board = await x.deliver();
+  expect(board.tasks[0]!.review).toMatchObject({ state: "passed", round: 2 });
+  expect(board.tasks[0]!.review!.items.find((i) => i.id === "g1")).toMatchObject({ state: "failed", severity: "minor", reason: "Not caused by this round's changes." });
+  // Same again, but the fail cites a file this round changed: a real regression decides.
+  const y = await setup({ entries: [guideline("g1", "i18n everywhere")], llm, paths: ["src/a.ts", "src/b.ts"], diffText: (since) => (since ? "diff --git a/src/b.ts b/src/b.ts\n+x" : "diff --git a/src/a.ts b/src/a.ts\n+x") });
+  round = 0;
+  await mkdir(join(y.a, "src"), { recursive: true });
+  await y.deliver("development");
+  await y.turnStarted();
+  await writeFile(join(y.a, "src/b.ts"), "this round");
+  round = 2;
+  board = await y.deliver();
+  expect(board.tasks[0]!.review).toMatchObject({ state: "rework", round: 2 });
+  expect(board.tasks[0]!.review!.items.find((i) => i.id === "g1")).toMatchObject({ state: "failed" });
+  expect(board.tasks[0]!.review!.items.find((i) => i.id === "g1")!.severity).toBeUndefined();
+  // The reviewer sees each unresolved failure's severity, so it can keep it (§3.6).
+  expect(seen[1]!.checks.find((c) => c.id === "goal")!.previous).toMatchObject({ state: "failed", severity: "blocker" });
+
+  // A file already uncommitted at the previous delivery and untouched since is not this round's change, even though
+  // git still lists it against the previous commit: a new fail citing it is minor.
+  const z = await setup({ entries: [guideline("g1", "i18n everywhere")], llm, paths: ["src/a.ts", "src/b.ts"], diffText: () => "diff --git a/src/a.ts b/src/a.ts\n+x\ndiff --git a/src/b.ts b/src/b.ts\n+y" });
+  round = 0;
+  await mkdir(join(z.a, "src"), { recursive: true });
+  await writeFile(join(z.a, "src/a.ts"), "uncommitted since round 1");
+  z.repo.changed = ["src/a.ts"];
+  await z.deliver("development");
+  await z.turnStarted();
+  await writeFile(join(z.a, "src/b.ts"), "this round");
+  z.repo.changed = ["src/a.ts", "src/b.ts"];
+  board = await z.deliver();
+  expect(board.tasks[0]!.review).toMatchObject({ state: "passed", round: 2 });
+  expect(board.tasks[0]!.review!.items.find((i) => i.id === "g1")).toMatchObject({ state: "failed", severity: "minor", reason: "Not caused by this round's changes." });
+});
+
+test("rework round: a check that was only a minor finding last time and now fails for an old problem in a file this round did not change stays minor once the blocking problem is fixed; a changed file decides (§3.6)", async () => {
+  const scenario = async (file: string) => {
+    let round = 0;
+    const llm: LlmReview = async () => {
+      round++;
+      if (round === 1)
+        return { model: "m", verdicts: [{ id: "goal", verdict: "fail", severity: "blocker", detail: "The Rerun button is missing.", file: "src/b.ts" }, { id: "g1", verdict: "fail", severity: "minor", detail: "Old nit in the parser.", file: "src/a.ts", line: 3 }] };
+      return { model: "m", verdicts: [{ id: "goal", verdict: "pass", detail: "Fixed." }, { id: "g1", verdict: "fail", severity: "major", detail: "Error strings are not translated.", file, line: 90 }] };
+    };
+    const x = await setup({ entries: [guideline("g1", "i18n everywhere")], llm, maxRounds: 3, paths: ["src/a.ts", "src/b.ts"], diffText: () => "diff --git a/src/a.ts b/src/a.ts\n+x\ndiff --git a/src/b.ts b/src/b.ts\n+y" });
+    await mkdir(join(x.a, "src"), { recursive: true });
+    await writeFile(join(x.a, "src/a.ts"), "uncommitted since round 1");
+    x.repo.changed = ["src/a.ts"];
+    const first = (await x.deliver("development")).tasks[0]!.review!;
+    expect(first).toMatchObject({ state: "rework", round: 1 });
+    expect(first.items.find((i) => i.id === "g1")).toMatchObject({ state: "failed", severity: "minor" });
+    await x.turnStarted();
+    // The agent fixes the blocking problem in src/b.ts; src/a.ts stays as it was at round 1.
+    await writeFile(join(x.a, "src/b.ts"), "this round");
+    x.repo.changed = ["src/a.ts", "src/b.ts"];
+    return (await x.deliver()).tasks[0]!.review!;
+  };
+  const old = await scenario("src/a.ts");
+  expect(old).toMatchObject({ state: "passed", round: 2 });
+  expect(old.items.find((i) => i.id === "g1")).toMatchObject({ state: "failed", severity: "minor", reason: "Not caused by this round's changes." });
+  // The same check failing in the file this round changed is a regression: it decides.
+  const regression = await scenario("src/b.ts");
+  expect(regression).toMatchObject({ state: "rework", round: 2 });
+  expect(regression.items.find((i) => i.id === "g1")!.severity).toBe("major");
+});
+
+test("which rework checks may be left out: passed or minor in an untouched file; never a failing, disputed, affected or new one (§3.6)", () => {
+  const changed = new Set(["src/b.ts"]);
+  expect(mayOmit({ state: "passed" }, false, changed)).toBe(true);
+  expect(mayOmit({ state: "na" }, false, changed)).toBe(true);
+  expect(mayOmit({ state: "failed", severity: "minor", file: "src/a.ts" }, false, changed)).toBe(true);
+  expect(mayOmit({ state: "needs_user", severity: "minor" }, false, changed)).toBe(true);
+  // Affected: its file changed this round.
+  expect(mayOmit({ state: "failed", severity: "minor", file: "src/b.ts" }, false, changed)).toBe(false);
+  // Did not pass last time, or decided: it must be judged.
+  expect(mayOmit({ state: "failed", severity: "major", file: "src/a.ts" }, false, changed)).toBe(false);
+  expect(mayOmit({ state: "unavailable" }, false, changed)).toBe(false);
+  // Under dispute, even a pass needs a verdict; no previous result (a guideline that came into scope since) is required.
+  expect(mayOmit({ state: "passed" }, true, changed)).toBe(false);
+  expect(mayOmit(undefined, false, changed)).toBe(false);
+});
+
+test("rework round: a check that was only minor and is left out keeps its minor result, so fixing the only blocking problem passes; a disputed one left out is unavailable (§3.6, E1)", async () => {
+  const scenario = async (extra: Record<string, unknown> = {}, changed = ["src/b.ts"]) => {
+    let round = 0;
+    const seen: LlmReviewInput[] = [];
+    const llm: LlmReview = async (input) => {
+      seen.push(input);
+      round++;
+      if (round === 1)
+        return { model: "m", verdicts: [{ id: "goal", verdict: "fail", severity: "blocker", detail: "The Rerun button is missing.", file: "src/b.ts" }, { id: "g1", verdict: "fail", severity: "minor", detail: "Old nit in the parser.", file: "src/a.ts", line: 3 }] };
+      // The reviewer judges only the blocking check and leaves the minor one out.
+      return { model: "m", verdicts: [{ id: "goal", verdict: "pass", detail: "Fixed." }] };
+    };
+    const x = await setup({ entries: [guideline("g1", "i18n everywhere")], llm, maxRounds: 3, paths: ["src/a.ts", "src/b.ts"], diffText: () => "diff --git a/src/b.ts b/src/b.ts\n+y" });
+    expect((await x.deliver("development")).tasks[0]!.review).toMatchObject({ state: "rework", round: 1 });
+    await x.turnStarted();
+    await mkdir(join(x.a, "src"), { recursive: true });
+    await writeFile(join(x.a, "src/b.ts"), "this round");
+    for (const f of changed) await writeFile(join(x.a, f), `this round: ${f}`);
+    x.repo.changed = changed;
+    return { review: (await x.deliver(undefined, extra)).tasks[0]!.review!, seen };
+  };
+  const { review, seen } = await scenario();
+  const prompt = reviewPrompt(seen[1]!);
+  expect(prompt).toContain("Each check below says whether its verdict is required or may be left out");
+  // The daemon marks each check: the blocker that failed is required, the untouched minor one may be left out.
+  expect(prompt).toMatch(/- id: goal[\s\S]*?verdict: required[\s\S]*?- id: g1[\s\S]*?verdict: may be left out/);
+  expect(review).toMatchObject({ state: "passed", round: 2 });
+  expect(review.items.find((i) => i.id === "g1")).toMatchObject({ state: "failed", severity: "minor", detail: "Old nit in the parser.", file: "src/a.ts", line: 3, reason: "Minor in the previous round; not judged again." });
+  // A minor check whose file this round changed is affected: marked required, and left out it is unavailable.
+  const affected = await scenario({}, ["src/a.ts", "src/b.ts"]);
+  expect(reviewPrompt(affected.seen[1]!)).toMatch(/- id: g1[\s\S]*?verdict: required/);
+  expect(affected.review.items.find((i) => i.id === "g1")).toMatchObject({ state: "unavailable" });
+  expect(affected.review.state).not.toBe("passed");
+  // A disputed check always needs a verdict of its own: left out, it is unavailable.
+  const disputed = await scenario({ disputes: [{ id: "g1", reason: "Not part of this card." }] });
+  expect(reviewPrompt(disputed.seen[1]!)).toMatch(/- id: g1[\s\S]*?verdict: required/);
+  expect(disputed.review.items.find((i) => i.id === "g1")).toMatchObject({ state: "unavailable" });
+  expect(disputed.review.state).not.toBe("passed");
+});
+
+test("rework round after a plugin restart still compares with the previous review's snapshot, read from disk (§3.6)", async () => {
+  let round = 0;
+  const llm: LlmReview = async () => {
+    round++;
+    if (round === 1) return { model: "m", verdicts: [{ id: "goal", verdict: "fail", severity: "blocker", detail: "Missing.", file: "src/b.ts" }, { id: "g1", verdict: "pass", detail: "ok" }] };
+    return { model: "m", verdicts: [{ id: "goal", verdict: "pass", detail: "Fixed." }, { id: "g1", verdict: "fail", detail: "Old nit.", file: "src/a.ts" }] };
+  };
+  const scenario = async (between?: (x: Awaited<ReturnType<typeof setup>>) => Promise<void>) => {
+    round = 0;
+    const x = await setup({ entries: [guideline("g1", "i18n everywhere")], llm, maxRounds: 3, paths: ["src/a.ts", "src/b.ts"], diffText: () => "diff --git a/src/a.ts b/src/a.ts\n+x\ndiff --git a/src/b.ts b/src/b.ts\n+y" });
+    await mkdir(join(x.a, "src"), { recursive: true });
+    await writeFile(join(x.a, "src/a.ts"), "uncommitted since round 1");
+    x.repo.changed = ["src/a.ts"];
+    expect((await x.deliver("development")).tasks[0]!.review).toMatchObject({ state: "rework", round: 1 });
+    // The plugin restarts between the rounds: a new service with nothing in memory.
+    x.restart();
+    await between?.(x);
+    await x.turnStarted();
+    await writeFile(join(x.a, "src/b.ts"), "this round");
+    x.repo.changed = ["src/a.ts", "src/b.ts"];
+    return (await x.deliver()).tasks[0]!.review!;
+  };
+  // src/a.ts was already uncommitted at round 1 and is untouched since: a fail citing it is minor, as without a restart.
+  const kept = await scenario();
+  expect(kept).toMatchObject({ state: "passed", round: 2 });
+  expect(kept.items.find((i) => i.id === "g1")).toMatchObject({ state: "failed", severity: "minor", reason: "Not caused by this round's changes." });
+  // An unreadable snapshot file reads as none: every candidate path counts, so the same fail decides.
+  const corrupt = await scenario(async (x) => {
+    const file = join(x.store.directory, "review-snapshots", "t.json");
+    expect(existsSync(file)).toBe(true);
+    await writeFile(file, "{ not json");
+  });
+  expect(corrupt).toMatchObject({ state: "rework", round: 2 });
+  expect(corrupt.items.find((i) => i.id === "g1")!.severity).toBeUndefined();
+});
+
+test("rework round after a restart: a check that failed before and now fails for something new in a file this round did not change is minor, in the same file too; a nearby or unplaced fail in that file, no earlier file or a changed file still decide (§3.6)", async () => {
+  type V = { detail: string; file?: string; line?: number; quote?: string };
+  const verdict = (v: V) => ({ id: "goal", verdict: "fail" as const, severity: "blocker" as const, ...v });
+  const scenario = async (first: V, second: V) => {
+    const seen: LlmReviewInput[] = [];
+    const llm: LlmReview = async (input) => {
+      seen.push(input);
+      return { model: "m", verdicts: [verdict(seen.length === 1 ? first : second)] };
+    };
+    const x = await setup({ entries: [], llm, maxRounds: 3, paths: ["src/a.ts", "src/b.ts"], diffText: () => "diff --git a/src/a.ts b/src/a.ts\n+x\ndiff --git a/src/b.ts b/src/b.ts\n+y" });
+    await mkdir(join(x.a, "src"), { recursive: true });
+    await writeFile(join(x.a, "src/a.ts"), "uncommitted since round 1");
+    x.repo.changed = ["src/a.ts"];
+    expect((await x.deliver("development")).tasks[0]!.review).toMatchObject({ state: "rework", round: 1 });
+    x.restart();
+    await x.turnStarted();
+    await writeFile(join(x.a, "src/b.ts"), "this round");
+    x.repo.changed = ["src/a.ts", "src/b.ts"];
+    const review = (await x.deliver()).tasks[0]!.review!;
+    return { review, goal: review.items.find((i) => i.id === "goal")!, seen };
+  };
+  // Round 1 failed on src/b.ts; round 2 finds something else in src/a.ts, untouched since round 1: not this round's.
+  const old = await scenario({ detail: "The Rerun button is missing from the drawer.", file: "src/b.ts" }, { detail: "Variable naming in the parser is inconsistent.", file: "src/a.ts" });
+  expect(old.review).toMatchObject({ state: "passed", round: 2 });
+  expect(old.goal).toMatchObject({ state: "failed", severity: "minor", reason: "Not caused by this round's changes." });
+  // The reviewer was told which files this round changed (from the snapshot read after the restart).
+  expect(old.seen[1]!.changedThisRound).toEqual(["src/b.ts"]);
+  expect(reviewPrompt(old.seen[1]!)).toContain("Files this round actually changed (other files in the diff were already changed at the previous delivery and are not this round's work): src/b.ts");
+  // A new problem in a file this round changed is a regression: it decides.
+  const changed = await scenario({ detail: "The Rerun button is missing from the drawer.", file: "src/a.ts" }, { detail: "Variable naming in the parser is inconsistent.", file: "src/b.ts" });
+  expect(changed.review).toMatchObject({ state: "rework", round: 2 });
+  expect(changed.goal.severity).toBe("blocker");
+  // The same untouched file, far from last time's line and worded differently: another old problem, minor (user decision 2026-11-27).
+  const same = await scenario({ detail: "The Rerun button is missing from the drawer.", file: "src/a.ts", line: 10 }, { detail: "Variable naming in the parser is inconsistent.", file: "src/a.ts", line: 80 });
+  expect(same.review).toMatchObject({ state: "passed", round: 2 });
+  expect(same.goal).toMatchObject({ state: "failed", severity: "minor", reason: "Not caused by this round's changes." });
+  // Within 20 lines of last time's, or either without a line: taken as the unfixed problem worded differently, it decides.
+  const near = await scenario({ detail: "The Rerun button is missing from the drawer.", file: "src/a.ts", line: 10 }, { detail: "Variable naming in the parser is inconsistent.", file: "src/a.ts", line: 30 });
+  expect(near.review).toMatchObject({ state: "rework", round: 2 });
+  expect(near.goal.severity).toBe("blocker");
+  const lineless = await scenario({ detail: "The Rerun button is missing from the drawer.", file: "src/a.ts" }, { detail: "Variable naming in the parser is inconsistent.", file: "src/a.ts", line: 80 });
+  expect(lineless.review).toMatchObject({ state: "rework", round: 2 });
+  expect(lineless.goal.severity).toBe("blocker");
+  // Last time's fail cited no file: no way to tell it apart, so it keeps its severity.
+  const unplaced = await scenario({ detail: "The Rerun button is missing from the drawer.", quote: "Card" }, { detail: "Variable naming in the parser is inconsistent.", file: "src/a.ts" });
+  expect(unplaced.review).toMatchObject({ state: "rework", round: 2 });
+  expect(unplaced.goal.severity).toBe("blocker");
+  // The same finding in another untouched file (largely the same words) keeps its severity too.
+  const reworded = await scenario({ detail: "The Rerun button is missing from the drawer.", file: "src/b.ts" }, { detail: "The Rerun button is still missing from the drawer.", file: "src/a.ts" });
+  expect(reworded.review).toMatchObject({ state: "rework", round: 2 });
+});
+
+test("review snapshots: written atomically per card, unreadable or wrong-shaped files read as none, removed with the card and at start when the card is gone (§3.6)", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "flowly-snapshots-"));
+  roots.push(dir);
+  const files = new Map([["src/a.ts", "abc"], ["src/b c.ts", "exec:def"]]);
+  await new ReviewSnapshots(dir).set("t1", { startedAt: "2026-11-27T00:00:00.000Z", files });
+  await new ReviewSnapshots(dir).set("t2", { startedAt: "2026-11-27T00:00:01.000Z", files });
+  // A fresh instance (a restart) reads what an earlier one wrote.
+  expect(await new ReviewSnapshots(dir).get("t1")).toEqual({ startedAt: "2026-11-27T00:00:00.000Z", files });
+  expect(await new ReviewSnapshots(dir).get("missing")).toBeUndefined();
+  // Ids that are not card ids never reach the file system.
+  expect(await new ReviewSnapshots(dir).get("../t1")).toBeUndefined();
+  for (const bad of ["{", JSON.stringify({ version: 2, startedAt: "x", files: {} }), JSON.stringify({ version: 1, startedAt: "x", files: { a: 1 } }), JSON.stringify({ version: 1, startedAt: "x", files: [] })]) {
+    await writeFile(join(dir, "review-snapshots", "bad.json"), bad);
+    expect(await new ReviewSnapshots(dir).get("bad")).toBeUndefined();
+  }
+  const store = new ReviewSnapshots(dir);
+  await store.remove(["t1"]);
+  expect(existsSync(join(dir, "review-snapshots", "t1.json"))).toBe(false);
+  expect(await store.get("t1")).toBeUndefined();
+  // One failed removal does not skip the others; the failure is still reported.
+  await new ReviewSnapshots(dir).set("t4", { startedAt: "x", files });
+  await mkdir(join(dir, "review-snapshots", "t5.json", "child"), { recursive: true });
+  await expect(new ReviewSnapshots(dir).remove(["t5", "t4"])).rejects.toThrow();
+  expect(existsSync(join(dir, "review-snapshots", "t4.json"))).toBe(false);
+  // At start: files of cards that no longer exist go; a write in progress (.tmp) stays.
+  await writeFile(join(dir, "review-snapshots", "t3.json.123.tmp"), "{}");
+  await rm(join(dir, "review-snapshots", "t5.json"), { recursive: true });
+  expect(await new ReviewSnapshots(dir).cleanup(new Set(["t2"]))).toBe(1);
+  expect(existsSync(join(dir, "review-snapshots", "t2.json"))).toBe(true);
+  expect(existsSync(join(dir, "review-snapshots", "bad.json"))).toBe(false);
+  expect(existsSync(join(dir, "review-snapshots", "t3.json.123.tmp"))).toBe(true);
+});
+
+test("changedFrom: a path counts when its content differs from the snapshot; one the snapshot lacks counts", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "flowly-changed-"));
+  await writeFile(join(dir, "a"), "1");
+  await writeFile(join(dir, "b"), "2");
+  const { files } = await contentSnapshot(dir, ["a", "b"]);
+  expect([...(await changedFrom(dir, files, ["a", "b"]))]).toEqual([]);
+  await writeFile(join(dir, "b"), "3");
+  await writeFile(join(dir, "c"), "new");
+  expect([...(await changedFrom(dir, files, ["c"]))].sort()).toEqual(["b", "c"]);
+  // A mode change alone counts; a directory (a submodule) always counts.
+  const { files: now } = await contentSnapshot(dir, ["a", "b", "c"]);
+  await chmod(join(dir, "a"), 0o755);
+  await mkdir(join(dir, "sub"));
+  const { files: withSub } = await contentSnapshot(dir, ["sub"]);
+  // Windows has no executable bit.
+  if (process.platform !== "win32") expect([...(await changedFrom(dir, now, ["a", "b", "c"]))]).toEqual(["a"]);
+  expect([...(await changedFrom(dir, withSub, ["sub"]))]).toEqual(["sub"]);
+  await rm(dir, { recursive: true, force: true });
+});
+
+test("rounds used up: an agent's delivery with no person since is not reviewed; a person's message gives a whole new budget; a card has no review limit (§3.3)", async () => {
+  const x = await setup({ exits: { "npm test": 1 }, maxRounds: 1 });
+  // A count left by the old per-card cap is ignored.
+  await x.store.mutate((b) => {
+    b.tasks[0]!.reviewCount = 10;
+  });
+  await x.deliver("development");
+  await x.turnStarted();
+  let board = await x.deliver();
+  expect(board.tasks[0]).toMatchObject({ status: "blocked", review: { state: "failed", round: 2 } });
+  const failed = board.tasks[0]!.review!.startedAt;
+  const runs = x.runs.length;
+  // A background task wakes the agent (byUser false) and it delivers again: no commands, no review, the failed result stays.
+  await x.turnStarted();
+  await x.turnEnded(false);
+  board = await x.deliver("development");
+  expect(board.tasks[0]).toMatchObject({ status: "in_review", review: { state: "failed", round: 2, startedAt: failed } });
+  expect(board.tasks[0]!.reviewWaiting).toBeUndefined();
+  expect(x.runs).toHaveLength(runs);
+  expect(x.sent).toHaveLength(1);
+  expect(board.events.at(-1)).toMatchObject({ action: "review_skipped", note: "Auto review skipped: the 1 rework round was used up and no person has stepped in since" });
+  // A person's message: the next delivery is reviewed from round 1 and may be sent back again.
+  await x.turnStarted();
+  await x.turnEnded(true);
+  board = await x.deliver("development");
+  expect(board.tasks[0]).toMatchObject({ status: "development", review: { state: "rework", round: 1 } });
+  expect(x.sent).toHaveLength(2);
+  expect(x.runs.length).toBeGreaterThan(runs);
+});
+
+test("rounds used up: the skipped card stays in In review (Auto status off); delivering it again there is reviewed once a person stepped in (§3.3)", async () => {
+  const x = await setup({ exits: { "npm test": 1 }, maxRounds: 1 });
+  await x.deliver("development");
+  await x.turnStarted();
+  await x.deliver();
+  await x.turnStarted();
+  await x.turnEnded(false);
+  let board = await x.deliver("development");
+  expect(board.tasks[0]).toMatchObject({ status: "in_review", review: { state: "failed", round: 2 } });
+  const runs = x.runs.length;
+  // Still no person: delivering again from In review is skipped again.
+  await x.turnStarted();
+  await x.turnEnded(false);
+  board = await x.deliver();
+  expect(board.tasks[0]).toMatchObject({ status: "in_review", review: { state: "failed", round: 2 } });
+  expect(board.tasks[0]!.reviewWaiting).toBeUndefined();
+  expect(board.events.filter((e) => e.action === "review_skipped")).toHaveLength(2);
+  expect(x.runs).toHaveLength(runs);
+  // A person's message; nothing moves the card out of In review, and the agent delivers from there: round 1.
+  await x.turnStarted();
+  await x.turnEnded(true);
+  board = await x.deliver();
+  expect(board.tasks[0]).toMatchObject({ status: "development", review: { state: "rework", round: 1 } });
+  expect(x.sent).toHaveLength(2);
+  // A card that passed and stays in In review is not reviewed again by a same-status write.
+  const y = await setup();
+  await y.deliver("development");
+  const passed = (await card(y)).review!.startedAt;
+  board = await y.deliver();
+  expect(board.tasks[0]!.review).toMatchObject({ state: "passed", startedAt: passed });
+});
+
+test("rounds used up with the Blocked lane off: the failed card stays in In review with no skipped delivery; delivering it again there is skipped, then reviewed from round 1 once a person stepped in (§3.3)", async () => {
+  const x = await setup({ exits: { "npm test": 1 }, maxRounds: 0, lanes: projectLanes(null).map((l) => (l.status === "blocked" ? { ...l, enabled: false } : l)) });
+  // A count left by the old per-card cap is ignored here too.
+  await x.store.mutate((b) => {
+    b.tasks[0]!.reviewCount = 10;
+  });
+  let board = await x.deliver("development");
+  expect(board.tasks[0]).toMatchObject({ status: "in_review", review: { state: "failed", round: 1 } });
+  expect(board.events.some((e) => e.action === "review_skipped")).toBe(false);
+  const first = board.tasks[0]!.review!.startedAt;
+  const runs = x.runs.length;
+  board = await x.deliver();
+  expect(board.tasks[0]!.review).toMatchObject({ state: "failed", startedAt: first });
+  expect(board.events.at(-1)).toMatchObject({ action: "review_skipped" });
+  expect(x.runs).toHaveLength(runs);
+  await x.turnStarted();
+  await x.turnEnded(true);
+  board = await x.deliver();
+  expect(board.tasks[0]).toMatchObject({ status: "in_review", review: { state: "failed", round: 1 } });
+  expect(board.tasks[0]!.review!.startedAt).not.toBe(first);
+  expect(x.runs.length).toBeGreaterThan(runs);
+});
+
+test("rounds used up: a person's status change also gives a new budget; maxRounds 0 (§3.3)", async () => {
+  const x = await setup({ exits: { "npm test": 1 }, maxRounds: 0 });
+  let board = await x.deliver("development");
+  expect(board.tasks[0]).toMatchObject({ status: "blocked", review: { state: "failed", round: 1 } });
+  const first = board.tasks[0]!.review!.startedAt;
+  board = await x.deliver("development");
+  expect(board.tasks[0]).toMatchObject({ status: "in_review", review: { state: "failed", startedAt: first } });
+  const task = await card(x);
+  await x.store.placeTask({ id: "t", revision: task.revision, status: "development", beforeId: null, afterId: null });
+  board = await x.deliver();
+  expect(board.tasks[0]).toMatchObject({ status: "blocked", review: { state: "failed", round: 1 } });
+  expect(board.tasks[0]!.review!.startedAt).not.toBe(first);
+  expect(x.sent).toEqual([]);
+});
+
+test("card item demotion: the third decisive fail in a row with a different finding stops deciding; it stays observing (§3.6)", async () => {
+  const item = { ...cardItem("i1", "Handle the phone layout"), fails: ["Catalog misses the Rerun label", "Phone layout overflows the card"] };
+  const x = await setup({ items: [item], llm: verdicts([{ id: "i1", verdict: "fail", detail: "Spec section 3 was not updated", file: "src/a.ts" }]) });
+  let board = await x.deliver("development");
+  expect(board.tasks[0]!.review).toMatchObject({ state: "passed" });
+  expect(board.tasks[0]!.review!.items.find((i) => i.id === "i1")).toMatchObject({ state: "failed", gating: false, reason: "Failed 3 times in a row with a different finding each time, so it no longer decides the review." });
+  let stored = (await x.guardrails.store.read()).items.find((i) => i.id === "i1")!;
+  expect(stored).toMatchObject({ observing: true });
+  expect(stored.fails).toHaveLength(3);
+  // The next review judges it without letting it decide.
+  board = await x.deliver();
+  expect(board.tasks[0]!.review!.items.find((i) => i.id === "i1")).toMatchObject({ gating: false });
+  expect(board.tasks[0]!.review!.state).toBe("passed");
+
+  // The same finding again: it still decides.
+  const same = { ...cardItem("i1", "Handle the phone layout"), fails: ["Spec section 3 was not updated", "Phone layout overflows the card"] };
+  const y = await setup({ items: [same], llm: verdicts([{ id: "i1", verdict: "fail", detail: "Spec section 3 was not updated", file: "src/a.ts" }]) });
+  board = await y.deliver("development");
+  expect(board.tasks[0]!.review).toMatchObject({ state: "rework" });
+  stored = (await y.guardrails.store.read()).items.find((i) => i.id === "i1")!;
+  expect(stored.observing).toBeUndefined();
+  // A pass clears the run.
+  const z = await setup({ items: [{ ...cardItem("i1", "x"), fails: ["a b c"] }] });
+  await z.deliver("development");
+  expect((await z.guardrails.store.read()).items.find((i) => i.id === "i1")!.fails).toBeUndefined();
+});
+
+test("content fingerprint: a commit during the review keeps the result; editing a changed file cancels it (§3.6)", async () => {
+  const x = await setup({ exits: { "npm test": 1 } });
+  await mkdir(join(x.a, "src"), { recursive: true });
+  await writeFile(join(x.a, "src/a.ts"), "one");
+  x.setDuring(async () => {
+    x.repo.head = "bbbbbbbbbbbb";
+  });
+  let board = await x.deliver("development");
+  expect(board.tasks[0]).toMatchObject({ status: "development", review: { state: "rework" } });
+  expect(board.tasks[0]!.review!.fingerprint.content).toMatch(/^[0-9a-f]{16}$/);
+
+  const y = await setup({ exits: { "npm test": 1 } });
+  await mkdir(join(y.a, "src"), { recursive: true });
+  await writeFile(join(y.a, "src/a.ts"), "one");
+  y.setDuring(async () => {
+    await writeFile(join(y.a, "src/a.ts"), "two");
+  });
+  board = await y.deliver("development");
+  expect(board.tasks[0]).toMatchObject({ status: "in_review", review: { state: "cancelled", reason: "The card, its workpad or its code changed during the review." } });
+  expect(y.sent).toEqual([]);
+
+  // A file outside the delivery's changed set, edited after the start, cancels it too.
+  const z = await setup({ exits: { "npm test": 1 } });
+  await mkdir(join(z.a, "src"), { recursive: true });
+  await writeFile(join(z.a, "src/a.ts"), "one");
+  z.setDuring(async () => {
+    await writeFile(join(z.a, "src/b.ts"), "new");
+    z.repo.changed = ["src/b.ts"];
+    z.repo.head = "bbbbbbbbbbbb";
+  });
+  board = await z.deliver("development");
+  expect(board.tasks[0]).toMatchObject({ status: "in_review", review: { state: "cancelled" } });
+  expect(z.sent).toEqual([]);
+
+  // In a shared directory another session's file outside the set does not (D6).
+  const w = await setup({ shared: true, llm: verdicts([{ id: "goal", verdict: "fail", detail: "core missing", file: "src/a.ts", line: 1 }]) });
+  await mkdir(join(w.a, "src"), { recursive: true });
+  await writeFile(join(w.a, "src/a.ts"), "one");
+  w.setDuring(async () => {
+    await writeFile(join(w.a, "src/other.ts"), "someone else's");
+    w.repo.changed = ["src/other.ts"];
+  });
+  board = await w.deliver("development");
+  expect(board.tasks[0]).toMatchObject({ status: "development", review: { state: "rework" } });
+});
+
+test("contentDigest: a symbolic link counts by its target path, not the target's bytes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "flowly-digest-link-"));
+  await writeFile(join(dir, "a.json"), "{}");
+  await writeFile(join(dir, "b.json"), "{}");
+  await symlink("a.json", join(dir, "link.json"));
+  const before = await contentDigest(dir, ["link.json"]);
+  await rm(join(dir, "link.json"));
+  await symlink("b.json", join(dir, "link.json"));
+  expect(await contentDigest(dir, ["link.json"])).not.toBe(before);
+  // A regular file whose text is the target is not the same as the link.
+  const linked = await contentDigest(dir, ["link.json"]);
+  await rm(join(dir, "link.json"));
+  await writeFile(join(dir, "link.json"), "b.json");
+  expect(await contentDigest(dir, ["link.json"])).not.toBe(linked);
+  // Outside the workspace: only the path is read.
+  await rm(join(dir, "link.json"));
+  await symlink("/nonexistent/flowly-target", join(dir, "link.json"));
+  expect(await contentDigest(dir, ["link.json"])).not.toBe(await contentDigest(dir, ["missing.json"]));
+  await rm(dir, { recursive: true, force: true });
+});
+
+test("contentDigest: the paths' content, order-free; a deleted file differs from an empty one", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "flowly-digest-"));
+  roots.push(dir);
+  await writeFile(join(dir, "a"), "1");
+  await writeFile(join(dir, "b"), "2");
+  const one = await contentDigest(dir, ["a", "b"]);
+  expect(await contentDigest(dir, ["b", "a", "a"])).toBe(one);
+  await writeFile(join(dir, "b"), "3");
+  expect(await contentDigest(dir, ["a", "b"])).not.toBe(one);
+  const gone = await contentDigest(dir, ["a", "c"]);
+  await writeFile(join(dir, "c"), "");
+  expect(await contentDigest(dir, ["a", "c"])).not.toBe(gone);
+});
+
+test("a person moving the card away stops the review at once: commands and the review session end, Cancelled, no rework (§3.2)", async () => {
+  let aborted = 0;
+  const run: RunCheck = (_argv, _cwd, _timeout, signal) =>
+    new Promise((resolve) => {
+      signal?.addEventListener("abort", () => {
+        aborted++;
+        resolve({ exitCode: null, timedOut: false, ms: 1, output: "" });
+      });
+    });
+  const x = await setup({ run });
+  const ctx = await x.service.get(x.identity);
+  await x.service.write(x.identity, "status", { ...input(ctx), status: "development" });
+  const delivered = await x.service.get(x.identity);
+  void x.service.write(x.identity, "status", { ...input(delivered, "Delivered"), status: "in_review", nextMoves: [] });
+  // Wait until the command runs.
+  for (let i = 0; i < 100 && (await card(x)).review?.items[0]?.state !== "running"; i++) await new Promise((r) => setTimeout(r, 10));
+  const task = await card(x);
+  await x.store.placeTask({ id: "t", revision: task.revision, status: "design", beforeId: null, afterId: null });
+  await x.reviews.idle();
+  const board = await x.store.read();
+  expect(aborted).toBe(1);
+  expect(board.tasks[0]).toMatchObject({ status: "design", review: { state: "cancelled", reason: "A person moved the card during the review." } });
+  expect(board.events.filter((e) => e.action === "review_finished").map((e) => e.note)).toEqual(["Auto review cancelled: a person moved the card"]);
+  expect(x.sent).toEqual([]);
+
+  // The review session's wait ends too.
+  let released = false;
+  let listening!: () => void;
+  const ready = new Promise<void>((resolve) => (listening = resolve));
+  const llm: LlmReview = (_input, _paseo, signal) =>
+    new Promise((_resolve, reject) => {
+      const stop = () => {
+        released = true;
+        reject(new Error("Stopped."));
+      };
+      if (signal?.aborted) return stop();
+      signal?.addEventListener("abort", stop);
+      listening();
+    });
+  const y = await setup({ llm });
+  const c1 = await y.service.get(y.identity);
+  await y.service.write(y.identity, "status", { ...input(c1), status: "development" });
+  const c2 = await y.service.get(y.identity);
+  void y.service.write(y.identity, "status", { ...input(c2, "Delivered"), status: "in_review", nextMoves: [] });
+  // The reviewer is waiting with its abort listener in place.
+  await ready;
+  const t2 = await card(y);
+  await y.store.placeTask({ id: "t", revision: t2.revision, status: "development", beforeId: null, afterId: null });
+  await y.reviews.idle();
+  expect(released).toBe(true);
+  expect((await card(y)).review).toMatchObject({ state: "cancelled", reason: "A person moved the card during the review." });
+});
+
+/** The command-run hook runs at every run (a failed gating command runs twice, §6.3 step 1): act at the first only. */
+const firstRunOnly = (fn: () => Promise<unknown>) => {
+  let done = false;
+  return async () => {
+    if (done) return;
+    done = true;
+    await fn();
+  };
+};
+
+test("A1 during the review holds the result; A1r back unchanged applies it, changed drops it; a person's move drops it (§3.2)", async () => {
+  const a1 = async (x: Awaited<ReturnType<typeof setup>>) =>
+    x.store.mutate((b) => {
+      recordLifecycle(x.store, b, x.identity, "agent.turn_started");
+      applyTurnStarted(x.store, b, x.identity, "First actor");
+    });
+  const a1r = async (x: Awaited<ReturnType<typeof setup>>) => {
+    await x.store.mutate((b) => {
+      recordLifecycle(x.store, b, x.identity, "agent.turn_ended", { kind: "completed" } as never);
+      applyTurnEnded(x.store, b, x.identity, { kind: "completed" } as never);
+    });
+    await x.reviews.restored("t", x.paseo);
+    await x.reviews.idle();
+  };
+  // Unchanged: the failed result applies after A1r, with R1 and the rework message.
+  const x = await setup({ exits: { "npm test": 1 } });
+  x.setDuring(firstRunOnly(() => a1(x)));
+  let board = await x.deliver("development");
+  expect(board.tasks[0]).toMatchObject({ status: "development", review: { state: "cancelled", held: true, reason: "The card left In review during the review." } });
+  expect(x.sent).toEqual([]);
+  await a1r(x);
+  board = await x.store.read();
+  expect(board.tasks[0]).toMatchObject({ status: "development", review: { state: "rework" } });
+  expect(board.tasks[0]!.review!.held).toBeUndefined();
+  expect(board.events.filter((e) => e.action === "status_changed").map((e) => e.rule).slice(-3)).toEqual(["A1", "A1r", "R1"]);
+  expect(x.sent).toHaveLength(1);
+
+  // A pass applies too.
+  const p = await setup();
+  p.setDuring(firstRunOnly(() => a1(p)));
+  await p.deliver("development");
+  await a1r(p);
+  expect((await card(p))).toMatchObject({ status: "in_review", review: { state: "passed" } });
+
+  // Changed meanwhile: dropped.
+  const y = await setup({ exits: { "npm test": 1 } });
+  y.setDuring(firstRunOnly(() => a1(y)));
+  await y.deliver("development");
+  await y.store.mutate((b) => {
+    b.workpads[0]!.revision++;
+  });
+  await a1r(y);
+  expect(await card(y)).toMatchObject({ status: "in_review", review: { state: "cancelled", reason: "The card, its workpad or its code changed during the review." } });
+  expect(y.sent).toEqual([]);
+
+  // A person's move while held drops it.
+  const z = await setup({ exits: { "npm test": 1 } });
+  z.setDuring(firstRunOnly(() => a1(z)));
+  await z.deliver("development");
+  const t = await card(z);
+  await z.store.placeTask({ id: "t", revision: t.revision, status: "test", beforeId: null, afterId: null });
+  expect((await card(z)).review!.held).toBeUndefined();
+  await z.reviews.restored("t", z.paseo);
+  await z.reviews.idle();
+  expect((await card(z)).review!.state).toBe("cancelled");
+});
+
+test("runCheck: an abort ends the command and its children at once", async () => {
+  const controller = new AbortController();
+  const dir = await mkdtemp(join(tmpdir(), "flowly-abort-"));
+  const marker = join(dir, "started");
+  // The marker appears once the background child runs; it holds the output pipes open until it is killed.
+  const pending = runCheck(["sh", "-c", 'sleep 30 & touch "$0"; wait', marker], tmpdir(), 60_000, controller.signal);
+  for (let i = 0; i < 500 && !existsSync(marker); i++) await new Promise((r) => setTimeout(r, 10));
+  expect(existsSync(marker)).toBe(true);
+  const aborted = Date.now();
+  controller.abort();
+  const result = await pending;
+  expect(Date.now() - aborted).toBeLessThan(5000);
+  expect(result.spawnError).toBeUndefined();
+  expect(result.timedOut).toBe(false);
+  await rm(dir, { recursive: true, force: true });
+});

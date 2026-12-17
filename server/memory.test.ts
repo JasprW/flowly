@@ -189,6 +189,29 @@ test("a stale revision is refused and changes nothing", async () => {
   expect((await one(x)).body).toBe("first");
 });
 
+test("the card limit counts new memories only: replacements never count, archived new ones still do", async () => {
+  const x = await setup();
+  const own = await x.remember({ title: "Lesson 0" });
+  // Correcting its own memory twice spends nothing.
+  const fixed = await x.remember({ title: "Lesson 0, corrected", supersedes: own.memoryId });
+  await x.remember({ title: "Lesson 0, corrected again", supersedes: fixed.memoryId });
+  for (let i = 1; i < 5; i++) await x.remember({ title: `Lesson ${i}` });
+  // One of the five new ones was dismissed by the user: it still counts.
+  const dismissed = (await x.entries()).find((e) => e.title === "Lesson 1")!;
+  await x.memory.store.update((state) => {
+    const e = state.entries.find((n) => n.id === dismissed.id)!;
+    e.state = "archived";
+    e.stateReason = "dismissed";
+    return { value: undefined, changed: true };
+  });
+  await expect(x.remember({ title: "Sixth" })).rejects.toMatchObject({ code: "MEMORY_LIMIT" });
+  // A full card can still correct its own memory and another card's.
+  const other = await x.guardrails.create({ projectId: "p", kind: "note", noteKind: "decision", text: "Summaries every turn" });
+  await x.remember({ title: "Lesson 2, corrected", supersedes: (await x.entries()).find((e) => e.title === "Lesson 2")!.id });
+  await x.remember({ title: "Summaries every completed turn", supersedes: other.id });
+  await expect(x.remember({ title: "Seventh" })).rejects.toMatchObject({ code: "MEMORY_LIMIT" });
+});
+
 test("a replacement archives the old entry at once, in the same write", async () => {
   const x = await setup();
   const old = await x.guardrails.create({ projectId: "p", kind: "note", noteKind: "decision", text: "Summaries every turn" });
@@ -287,11 +310,15 @@ test("native question answers become answer clues once; the Codex answers messag
   // The same turn seen twice (a replayed hook) adds nothing new.
   await x.memory.recordTurn(x.identity, [ask], await x.store.read());
   await x.memory.recordTurn(x.identity, [{ type: "user_message", text: "Answers to your questions:\n\nHow long?\n7 characters" }], await x.store.read());
+  // An answers message that cannot be split for certain stays the user's own message instead of being dropped.
+  const unclear = "Answers to your questions:\n\nHow long?\n7 characters, never 6\nbecause people type them by hand";
+  await x.memory.recordTurn(x.identity, [{ type: "user_message", text: unclear }], await x.store.read());
   const clues = (await x.memory.store.read()).clues;
   expect(clues.map((c) => [c.kind, c.ask, c.text])).toEqual([
     ["answer", "Which alphabet?", "base62"],
     ["message", undefined, "Pick the short-code format for the API"],
     ["answer", "How long?", "7 characters"],
+    ["message", undefined, unclear],
   ]);
 });
 

@@ -123,7 +123,7 @@ export const statusInputSchema = z.strictObject({
     )
     .max(disputeLimits.perTask)
     .optional()
-    .describe("Only with status in_review: findings of the latest auto review you think are wrong. They are not judged again; the user decides."),
+    .describe("Only with status in_review: findings of the latest auto review you think are wrong. The next review still judges that check, sees your reason and does not repeat the finding without new evidence; a disputed command is skipped only while the code is at the same commit. The user decides."),
   worktree: z
     .string()
     .trim()
@@ -502,9 +502,11 @@ export const toolContextSchema = z.object({
           id: z.string(),
           kind: z.enum(reviewItemKinds),
           name: z.string(),
-          /** false: an observing command, shown but not part of the verdict. */
+          /** false: an observing command or a demoted card item, shown but not part of the verdict. */
           gating: z.boolean(),
           state: z.enum(reviewItemStates),
+          /** For failed and needs_user: blocker, major or minor; a minor finding never sends the card back (AUTO-REVIEW-SPEC §3.6). */
+          severity: z.enum(["blocker", "major", "minor"]).optional(),
           command: z.string().optional(),
           exitCode: z.number().nullable().optional(),
           timedOut: z.boolean().optional(),
@@ -515,6 +517,7 @@ export const toolContextSchema = z.object({
           quote: z.string().optional(),
           reason: z.string().optional(),
           disputeReason: z.string().optional(),
+          flaky: z.boolean().optional(),
         }),
       ),
       shape: changeShapeSchema.optional(),

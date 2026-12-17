@@ -136,11 +136,11 @@ Next steps 没有边框、底色和内边距：小标题（与 Progress 的小�
 ### 6.4 交互
 
 - **消息型建议**，按设置 `nextMoveTap`（host 设置 `native-session`，默认 `fill`）：
-  - `fill`（默认）：把 `prompt` 填进**这个 session 的** Paseo 输入框；输入框已有文字时在其后空一行追加（与 Flowly 的 `nextMoveDraft` 相同），光标移到末尾并聚焦。**不发送**，由用户在 Paseo 里发送。0.16 宿主各平台使用 SDK；0.15 宿主仅 web 与桌面可填入（`client/web-composer.ts`，见 AGENTS.md 例外），手机或找不到对应输入框时退回 `copy`。
+  - `fill`（默认）：把 `prompt` 填进**这个 session 的** Paseo 输入框。输入框已有文字时在其后空一行追加（与 Flowly 的 `nextMoveDraft` 相同）。聚焦成功时，光标移到末尾。**不发送**，由用户在 Paseo 里发送。0.16 宿主各平台使用 SDK。0.15 宿主仅 web 与桌面可填入（`client/web-composer.ts`，见 AGENTS.md 例外），手机或找不到对应输入框时退回 `copy`。
     - 认定归属（2026-10-22 修正）：只看屏幕上的输入框（不在 `aria-hidden` 子树、有布局）；fiber 的两份副本里**任一**沿 `return` 链找到的 `agentId` 等于本 session 即算属于它。DOM 节点保存的是创建时的 fiber，React 每次更新在两份副本间切换，所以任一副本都可能停在旧的 props 上：在新 session 草稿里创建的输入框会一直带着草稿 id，直到刷新页面。原先“两份副本不一致就不认”的规则因此在长时间不刷新的桌面 app 里一直退回复制。仍有两个可见输入框属于同一 session（分屏）时不猜，退回复制。
-    - Paseo 0.16 宿主（2026-11-12）：先用 SDK 的输入框接口（`client/composer-fill.ts`）。`client.composers({agentId})` 取该 session 的输入框，`setPrompt(nextMoveDraft(prompt, 现有文字))`，再 `focus({selection: 末尾})`；web、桌面和 iOS/Android app 都能填入。找不到该 session 的输入框（未打开它）或 `focus()` 被拒绝（宿主不让聚焦一个看不见的输入框，getpaseo/paseo #9207）时，把输入框恢复成原来的文字并退回 `copy`。宿主没有 `composers` 时（0.15）走上面的 DOM 路径；最低宿主未到 0.16 前不删 `client/web-composer.ts`。
+    - Paseo 0.16 起使用 SDK 的输入框接口（`client/composer-fill.ts`）。`client.composers({agentId})` 按会话找输入框，即使标签页未打开也能访问已知且未归档的会话。用 `setPrompt(nextMoveDraft(prompt, 现有文字))` 写入，再尝试 `focus({selection: 末尾})`。如果聚焦失败，保留已写入的草稿。如果找不到输入框或写入失败，则复制原始 `prompt` 并提示「已复制，请粘贴到输入框」。宿主没有 `composers` 时（0.15）仍走上面的 DOM 路径。
     - 建议没有占位符（`NextMove` 只有一段 `prompt`），所以不选中“需要补写的部分”，只把光标放到末尾（与 Flowly 内相同）。
-  - `copy`：复制 `prompt`，toast “Copied. Paste it into the message box.”。
+  - `copy`：复制 `prompt`，toast “Copied”。
   - 卡片保留到下一轮开始或用户关闭。
 - **Move to Done**：同前（重新校验建议仍当前、卡片未完成 → 移到 Done；未开 *Auto wrap up* 且有东西可收尾时在卡片内询问 Wrap up / Open in Flowly / Not now，有阻塞或警告时只给 Open in Flowly）。
 - **×**：本机隐藏这一组（`client/hidden-moves.ts`），不影响 Flowly 内建议行。
@@ -148,7 +148,7 @@ Next steps 没有边框、底色和内边距：小标题（与 Progress 的小�
 
 ### 6.5 保留 timeline，不增加输入框控件
 
-Progress 与 Next moves 继续按 §5、§6.3 在原生 timeline 展示。输入框不注册阶段 Select 或 Next moves Combobox，Task pill 与 Ideas chip 保留。手机上点击 timeline 的 Next move 按 §6.4 通过 SDK 填入、追加并聚焦；找不到输入框或聚焦被拒绝时退回复制，不发送。0.15 宿主继续用原有 web DOM 填入／手机复制路径。
+Progress 与 Next moves 继续按 §5、§6.3 在原生 timeline 展示。输入框不注册阶段 Select 或 Next moves Combobox，Task pill 与 Ideas chip 保留。手机上点击 timeline 的 Next move 按 §6.4 通过 SDK 填入草稿并尝试聚焦。0.15 宿主继续用原有 web DOM 填入／手机复制路径。
 
 ## 7. Ideas chip
 
@@ -210,7 +210,7 @@ Progress 与 Next moves 继续按 §5、§6.3 在原生 timeline 展示。输入
 - Next moves 卡片：回合结束写 ready 行（空列表、非 completed、卡片已完成只剩动作建议时不写）、下一轮开始改写为 past（保留建议、禁用）、插件内存中的行 id 与建议按 session 记录；当前性规则（`chipMoves`）；预填拼接与退回复制。
 - Ideas chip：计数、Ideas 开关、只对管理 session 注册、绑定变化时移除重建、卸载后不再注册；不再注册 Next chip。
 - 新 board 参数 `ideaId` 的校验与一次性消费。
-- 0.16 输入框（§6.4、§6.5）：`setPrompt` + `focus` 填入与追加、`focus` 被拒绝时恢复原文字并退回复制、无 `composers` 时走 DOM 路径；session metadata 只写缺少的、跳过归档、宿主拒绝后不再写；不注册输入框控件。
+- 0.16 输入框（§6.4、§6.5）：验证 `setPrompt` 填入与追加、聚焦成功时光标在末尾、聚焦失败时保留草稿、找不到输入框或写入失败时退回复制，以及无 `composers` 时走 DOM 路径。Session metadata 只写缺少的、跳过归档、宿主拒绝后不再写。不注册输入框控件。
 
 人工 / Luna（全权限 `codex/gpt-6-luna` 测试 session，按 AGENTS.md 规则在 Tinylink 或临时 fixture 上进行并清理）：
 

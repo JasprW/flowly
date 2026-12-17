@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { DraftSaver, FailedLoadEdits, clearAfterSaves, flushBeforeClose, readAfterSaves, fitDraftFields, mergeAfterFailedLoad, overwriteLatest } from "./form-draft-saver";
+import { DraftSaver, FailedLoadEdits, clearAfterSaves, flushBeforeClose, readAfterSaves, fitDraftFields, mergeAfterFailedLoad, overwriteLatest, splitDraftImages } from "./form-draft-saver";
 import { draftConflictMessage } from "../shared/form-drafts";
 
 beforeEach(() => vi.useFakeTimers());
@@ -259,4 +259,26 @@ test("closing after a failed load keeps the form open only while it holds edits 
   edits.reset();
   expect(await flushBeforeClose(saver, edits, key, true)).toBe(true);
   expect(flushed).toBe(5);
+});
+
+test("New task draft images split into description and instruction images by promptImages", () => {
+  const list = [{ id: "a" }, { id: "b" }, { id: "c" }];
+  expect(splitDraftImages(list, ["b"])).toEqual({ description: [{ id: "a" }, { id: "c" }], prompt: [{ id: "b" }] });
+  // Older drafts have no promptImages: everything stays a description image.
+  expect(splitDraftImages(list, undefined)).toEqual({ description: list, prompt: [] });
+});
+
+test("New task merges description and instruction images within their own limits, keeping the newly added ones", () => {
+  // Saved: 4 instruction images (the limit) and 2 description images.
+  const saved = { fields: { promptImages: ["p1", "p2", "p3", "p4"] }, images: ["d1", "d2", "p1", "p2", "p3", "p4"].map(image) };
+  const base = { fields: { promptImages: [] }, images: [] };
+  // After the failed load the user added one instruction image.
+  const typed = { fields: { promptImages: ["p5"] }, images: [image("p5")] };
+  const merged = mergeAfterFailedLoad(saved, typed, base, 8, 4);
+  expect(merged?.images.map((i) => i.id)).toEqual(["d1", "d2", "p1", "p2", "p3", "p5"]);
+  expect(merged?.fields.promptImages).toEqual(["p1", "p2", "p3", "p5"]);
+  expect(merged?.leftOutPrompt).toBe(1);
+  expect(merged?.leftOut).toBeUndefined();
+  // Restoring it splits the same way, so the form shows all four instruction images.
+  expect(splitDraftImages(merged!.images, merged!.fields.promptImages as string[]).prompt.map((i) => i.id)).toEqual(["p1", "p2", "p3", "p5"]);
 });

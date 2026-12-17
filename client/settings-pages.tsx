@@ -32,7 +32,7 @@ import { deviceLocale, formatLocale, getLocale, locales, msg, t, tn } from "../s
 import { hideFinishedChoices } from "./finished-cards";
 import { useBoardView } from "./board-view";
 import { sendBehaviors, sendBehaviorText, type SendBehavior } from "./send-queue";
-import { modelOptions, providerOptions } from "./options";
+import { modelOptions, providerOptions, summaryModelLabel } from "./options";
 import { ModelDefaultGroup } from "./model-default";
 import { SettingRow, SettingSelect, SettingSwitch, SettingsGroup, SettingsPage } from "./settings-ui";
 import { useOnboarding } from "./onboarding-state";
@@ -305,25 +305,31 @@ export function SummaryModelGroup({ active, bare = false, extra }: { active: boo
       <SettingsGroup
         title={bare ? t("Progress models") : t("Summary models")}
       >
-        {selected.map((id, index) => (
-          <SettingRow
-            key={id}
-            title={`${index + 1}. ${modelLabel(id)}`}
-            trailing={
-              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space[1] }}>
-                <IconButton icon="ArrowUp" label={t("Move {model} up", { model: modelLabel(id) })} disabled={summary.busy || index === 0} onPress={() => move(index, -1)} />
-                <IconButton icon="ArrowDown" label={t("Move {model} down", { model: modelLabel(id) })} disabled={summary.busy || index === selected.length - 1} onPress={() => move(index, 1)} />
-                <IconButton icon="X" label={t("Remove {model}", { model: modelLabel(id) })} disabled={summary.busy || selected.length === 1} onPress={() => save(selected.filter((entry) => entry !== id))} />
-              </View>
-            }
-          />
-        ))}
+        {selected.map((id, index) => {
+          const label = summaryModelLabel(id);
+          return (
+            <SettingRow
+              key={id}
+              title={`${index + 1}. ${label}`}
+              trailing={
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space[1] }}>
+                  <IconButton icon="ArrowUp" label={t("Move {model} up", { model: label })} disabled={summary.busy || index === 0} onPress={() => move(index, -1)} />
+                  <IconButton icon="ArrowDown" label={t("Move {model} down", { model: label })} disabled={summary.busy || index === selected.length - 1} onPress={() => move(index, 1)} />
+                  <IconButton icon="X" label={t("Remove {model}", { model: label })} disabled={summary.busy || selected.length === 1} onPress={() => save(selected.filter((entry) => entry !== id))} />
+                </View>
+              }
+            />
+          );
+        })}
         <SettingRow title={t("Add model")} disabled={summary.busy} state={{ expanded: adding }} onPress={() => setAdding(!adding)} trailing={<Icon name={adding ? "ChevronUp" : "Plus"} size={16} />} />
         <Collapse open={adding} id="summary-model-add">
           <SettingSelect title={t("Provider")} value={provider} placeholder={t("Choose a provider")} disabled={summary.busy} loading={providers.isPending} options={providerOptions(providers.data?.providers || [], providerInfo.data?.entries || [])} onChange={setProvider} />
           {!!provider && <SettingSelect
             title={t("Model")} value="" placeholder={t("Choose a model")} disabled={summary.busy} loading={models.isPending}
-            options={modelOptions(models.data?.models || []).map((option) => ({ ...option, disabled: selected.includes(`${provider}/${option.value}`) }))}
+            options={modelOptions(models.data?.models || []).map((option) => {
+              const id = `${provider}/${option.value}`;
+              return { ...option, label: summaryModelLabel(id, option.label), disabled: selected.includes(id) };
+            })}
             onChange={(model) => {
               const id = `${provider}/${model}`;
               if (selected.includes(id)) return;

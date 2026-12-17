@@ -21,12 +21,18 @@ that already exists, not the forms that create one.
 
 | Form | Kept |
 | --- | --- |
-| New task | title, description, status, priority, type, tags, workspace mode, existing workspace, base ref, branch, *Start an agent now*, provider, model, mode, reasoning, instruction, picked external items, description images, the form's `operationId` |
+| New task | title, description, status, priority, type, tags, workspace mode, existing workspace, base ref, branch, *Start an agent now*, provider, model, mode, reasoning, instruction, instruction images, picked external items, description images, the form's `operationId` |
 | New session | title, instruction, provider, model, mode, reasoning, first-message images |
 
 An agent choice that is no longer available falls back the same way as a stale
 default (`useAgentChoice`). Restored images keep the form's image limits
-(`maxImages` for New session, `cardImageLimit` for New task).
+(`maxImages` for New session; `cardImageLimit` for New task's description and
+`maxImages` for its instruction). New task saves both in one image list; the
+`promptImages` field lists the ids of the instruction images, and a draft
+without it restores every image as a description image. A merge after a failed
+load (§3) applies each New task limit to its own images: newly added
+description or instruction images are kept, saved ones that no longer fit are
+left out, and the notice says how many per field.
 
 ### 2.2 Isolation
 

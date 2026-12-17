@@ -41,12 +41,24 @@ test("appends after typed text with a blank line", async () => {
   expect(c.prompt).toBe("Also\n\nRun the tests");
 });
 
-test("a refused focus puts the earlier text back and the move is copied", async () => {
+test("a refused focus keeps the move in the draft without copying", async () => {
   const c = composer("Draft", true);
   const composers = vi.fn(() => [c]);
-  expect(await applyMessageMove({ client: { composers }, agentId: "a1", prompt: "Run the tests", tap: "fill" })).toBe("copied");
+  expect(await applyMessageMove({ client: { composers }, agentId: "a1", prompt: "Run the tests", tap: "fill" })).toBe("filled");
   expect(composers).toHaveBeenCalledWith({ agentId: "a1" });
+  expect(c.prompt).toBe("Draft\n\nRun the tests");
+  expect(copied).toEqual([]);
+});
+
+test("a failed write copies the move and leaves the draft alone", async () => {
+  const c = composer("Draft");
+  vi.spyOn(c, "setPrompt").mockImplementation(() => {
+    throw new Error("Composer write failed");
+  });
+  const composers = vi.fn(() => [c]);
+  expect(await applyMessageMove({ client: { composers }, agentId: "a1", prompt: "Run the tests", tap: "fill" })).toBe("copied");
   expect(c.prompt).toBe("Draft");
+  expect(c.focus).not.toHaveBeenCalled();
   expect(copied).toEqual(["Run the tests"]);
 });
 

@@ -33,7 +33,10 @@ import { launchKanbanSession } from "./session";
 import { ImageAttachments, useImageAttachments } from "./image-attach";
 import { makeThumbnail } from "./web-images";
 import { DraftNotice, draftAttachments, snapshotImages, useDraftChanges, useFormDraft, type FormDraft } from "./form-draft";
-import { formDraftKey } from "../shared/form-drafts";
+import { splitDraftImages } from "./form-draft-saver";
+import { newMessageId, rememberSentImages } from "./sent-images";
+import { maxImages } from "../shared/composer";
+import { draftField, formDraftKey } from "../shared/form-drafts";
 import { restoredTask } from "./task-draft";
 import { uploadCardImages } from "./card-image-upload";
 import { cardImageLimit, operationReusedMessage } from "../shared/model";
@@ -576,13 +579,19 @@ function TaskFormBody({
   // The agent's first message; required, never prefilled (title and description already reach it as context).
   const [prompt, setPrompt] = useState(restored.prompt ?? "");
   // Built once per mount (the form remounts per loaded draft), never per keystroke.
-  const [restoredImages] = useState(() => (task ? undefined : draftAttachments(draft.draft)));
+  const [restoredImages] = useState(() =>
+    task ? undefined : splitDraftImages(draftAttachments(draft.draft), draftField.list(draft.draft?.fields, "promptImages")),
+  );
   // Description images (web: paste, drop or Add images), uploaded once the card is saved (CARD-IMAGES-SPEC §4.2).
   const images = useImageAttachments(
     cardImageLimit - (task?.images?.length || 0),
     () => t("At most {cardImageLimit} images per card.", { cardImageLimit }),
-    restoredImages,
+    restoredImages?.description,
   );
+  // Images with the first agent's instruction (web), sent with that message and not kept on the card.
+  const promptAttachments = useImageAttachments(maxImages, undefined, restoredImages?.prompt);
+  const [firstMessageId] = useState(newMessageId);
+  const draftImages = useMemo(() => [...images.attachments, ...promptAttachments.attachments], [images.attachments, promptAttachments.attachments]);
   const draftFields = {
       title,
       description,
@@ -600,10 +609,12 @@ function TaskFormBody({
       agentMode: choice.mode,
       thinking: choice.thinking,
       prompt,
+      promptImages: promptAttachments.attachments.map((i) => i.id),
       externals: externals.length ? JSON.stringify(externals) : "",
       operationId,
     };
-  useDraftChanges(draft, !task && draft.status !== "loading", draftFields, images.attachments);
+  const allDraftImages = () => snapshotImages([...images.list(), ...promptAttachments.list()]);
+  useDraftChanges(draft, !task && draft.status !== "loading", draftFields, draftImages);
   const contextRead = useRpc(rpc.taskContext),
     prepare = useRpc(rpc.prepareSession),
     paseo = usePaseo();
@@ -625,7 +636,7 @@ function TaskFormBody({
     setError("");
     try {
       // The operationId must be on the daemon before the first create, so a retry after a lost response reuses it.
-      if (!task && !(await draft.persist({ fields: draftFields, images: snapshotImages(images.list()) }, operationId))) return;
+      if (!task && !(await draft.persist({ fields: draftFields, images: allDraftImages() }, operationId))) return;
       const result = task
         ? await update({
             id: task.id,
@@ -668,14 +679,17 @@ function TaskFormBody({
       if (task) return onSaved(result.id, undefined, result.status);
       if (!startChosen) return onSaved(result.id);
       try {
+        const firstImages = promptAttachments.images();
         const session = await launchKanbanSession({ paseo, contextRead, prepare }, result, {
           provider: choice.provider,
           model: choice.chosenModel,
           mode: choice.chosenMode,
           thinking: choice.chosenThinking,
           prompt: prompt.trim(),
+          ...(firstImages.length ? { images: firstImages, clientMessageId: firstMessageId } : {}),
           operationId: `first-session-${operationId}`,
         });
+        if (firstImages.length) rememberSentImages(firstMessageId, promptAttachments.uris());
         onSaved(result.id, { sessionId: session.id });
       } catch (e) {
         // The card exists; report and let the user start the agent from the drawer.
@@ -687,7 +701,7 @@ function TaskFormBody({
         // another window): the edits get a new identity, saved with the draft, so Create makes a new card.
         const next = newOperationId();
         setOperationId(next);
-        await draft.persist({ fields: { ...draftFields, operationId: next }, images: snapshotImages(images.list()) }, next).catch(() => false);
+        await draft.persist({ fields: { ...draftFields, operationId: next }, images: allDraftImages() }, next).catch(() => false);
         setError(t("A card was already created from this draft. Create again to make a new card with these changes."));
       } else setError(message(e));
     } finally {
@@ -898,14 +912,16 @@ function TaskFormBody({
               {startChosen && (
                 <>
                   <AgentPicker choice={choice} disabled={pending} />
-                  <Field
-                    title={t("Instruction")}
-                    value={prompt}
-                    onChange={setPrompt}
-                    multiline
-                    placeholder={t("What should the agent do first?")}
-                    onSubmit={submit}
-                  />
+                  <ImageAttachments state={promptAttachments} disabled={pending}>
+                    <Field
+                      title={t("Instruction")}
+                      value={prompt}
+                      onChange={setPrompt}
+                      multiline
+                      placeholder={t("What should the agent do first?")}
+                      onSubmit={submit}
+                    />
+                  </ImageAttachments>
                 </>
               )}
             </View>
@@ -946,7 +962,7 @@ type TaskFormProps = Omit<Parameters<typeof TaskFormBody>[0], "draft" | "busy" |
 export function TaskForm(props: TaskFormProps) {
   const theme = useTheme();
   const { task, seed, project, onClose } = props;
-  const draft = useFormDraft(task ? null : formDraftKey("task", project.id, seed), true, cardImageLimit);
+  const draft = useFormDraft(task ? null : formDraftKey("task", project.id, seed), true, cardImageLimit, maxImages);
   const busy = useRef(false);
   const closing = useRef(false);
   // Close, Cancel, Esc and Back save what is pending first; a failed save keeps the form open.

@@ -1,11 +1,20 @@
 
-import { t } from "../shared/i18n";export type PickerOption = {
+import { t } from "../shared/i18n";
+import { modelLabel } from "../shared/summary";
+
+export type PickerOption = {
   value: string;
   label: string;
   detail?: string;
   badge?: string;
   disabled?: boolean;
 };
+
+/** Identify the provider even when its catalog entry is unavailable. */
+export function summaryModelLabel(id: string, label = modelLabel(id)): string {
+  const separator = id.indexOf("/");
+  return separator > 0 ? `${label} · ${id.slice(0, separator)}` : label;
+}
 
 /** Case-insensitive match on label, detail and value. */
 export function filterOptions(options: readonly PickerOption[], query: string) {
@@ -35,6 +44,29 @@ export function modelOptions(
       badge: m.isDefault ? t("Default") : undefined,
       };
     });
+}
+
+/** The catalog entry a session's model id names, by id or alias (a session may store an alias such as "default"). */
+export function findModel<M extends { id: string; aliases?: readonly string[] }>(models: readonly M[] | undefined, id: string | null | undefined): M | undefined {
+  if (!id || !models) return undefined;
+  return models.find((m) => m.id === id) ?? models.find((m) => m.aliases?.includes(id));
+}
+
+/**
+ * The model a session actually runs (PASEO-0.16-SPEC §3.4a): the first non-empty id of `ids` (composer, runtime,
+ * stored config, in that order), resolved through the catalog; with no id at all, the provider's default model.
+ */
+export function currentModel<M extends { id: string; aliases?: readonly string[]; isDefault?: boolean }>(
+  models: readonly M[] | undefined,
+  ids: readonly (string | null | undefined)[],
+): { id: string; model: M | undefined } {
+  const id = ids.find((v): v is string => !!v);
+  if (id) {
+    const model = findModel(models, id);
+    return { id: model?.id || id, model };
+  }
+  const fallback = models?.find((m) => m.isDefault);
+  return { id: fallback?.id || "", model: fallback };
 }
 
 /** Provider rows: available providers only, labelled from the snapshot when present. */

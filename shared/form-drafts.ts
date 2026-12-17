@@ -1,9 +1,9 @@
 import { z } from "zod";
-import { imageMimeSchema, outgoingImageSchema } from "./composer";
+import { imageMimeSchema, maxImages, outgoingImageSchema } from "./composer";
 import { cardImageLimit } from "./model";
 
-/** New task / New session drafts (docs/FORM-DRAFTS-SPEC.md). */
-export const formDraftImageLimit = Math.max(cardImageLimit, 4);
+/** New task / New session drafts (docs/FORM-DRAFTS-SPEC.md). New task holds description and instruction images. */
+export const formDraftImageLimit = cardImageLimit + maxImages;
 const segment = "[A-Za-z0-9][A-Za-z0-9_.-]{0,199}";
 export const formDraftKeyPattern = new RegExp(`^(task|session):${segment}:(plain|(idea|insight|follow):${segment})$`);
 export const formDraftKeySchema = z.string().max(500).regex(formDraftKeyPattern, "Invalid draft key.");

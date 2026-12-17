@@ -110,7 +110,7 @@ export function statusSettingsValues(values: unknown): StatusSettings {
 
 /**
  * Paseo's own session view (NATIVE-SESSION-SPEC §6.4): what tapping a suggested next step on the timeline card does.
- * `fill` puts it in that session's message box where the app allows it (web and desktop), else copies it.
+ * `fill` puts it in that session's message box where the host supports writing to it, else copies it.
  */
 export const nativeSessionSettings = defineSettings({
   id: "native-session",

@@ -2,7 +2,7 @@ import { createHidden } from "./background-agent";
 import type { PaseoApi } from "@getpaseo/client";
 import { SUMMARIZER_LABELS, readOnlyConfig, type SummarySettings } from "../shared/summary";
 import { autoReviewLimits } from "../shared/model";
-import { GOAL_ID } from "../shared/auto-review";
+import { GOAL_ID, conversationLine } from "../shared/auto-review";
 import { daemonRemoveAgent, type RemoveAgent } from "./summarizer-remove";
 import { runSummaryModels } from "./summary-models";
 import { logFailure } from "./error-report";
@@ -28,7 +28,8 @@ export const reviewOutputSchema = {
         required: ["id", "verdict", "detail"],
         properties: {
           id: { type: "string" },
-          verdict: { type: "string", enum: ["pass", "fail", "na"] },
+          verdict: { type: "string", enum: ["pass", "fail", "na", "needs_user"] },
+          severity: { type: "string", enum: ["blocker", "major", "minor"] },
           detail: { type: "string" },
           file: { type: "string" },
           line: { type: "integer" },
@@ -47,14 +48,25 @@ export function reviewPrompt(input: LlmReviewInput): string {
   return [
     "You are Flowly's automatic reviewer for one delivered Kanban card. Judge each check below against this delivery.",
     "Read-only: do not edit, create or delete files and do not run commands that change anything. You may read files in the working directory to check details.",
-    "Judge every check on its own; one failing check must not make others fail. Verdicts: pass (it is met), fail (it is not met; say exactly what is missing or wrong), na (it does not apply to this change, for example it is about UI text and the change has none).",
+    "Judge every check on its own; one failing check must not make others fail. Verdicts: pass (it is met), fail (it is not met; say exactly what is missing or wrong), na (it does not apply to this change, for example it is about UI text and the change has none), needs_user (the agent cannot meet it by changing code or files: it needs the user's decision, a device or account, another team, or something that already happened and cannot be redone; detail says exactly what the person must do).",
+    "Give every fail and needs_user a severity: blocker (the delivery breaks something or misses the core of what the user asked), major (a real defect or a missed requirement the user would send the work back for), minor (worth mentioning, but the user would not send the work back for it: wording, style, a small inconsistency, an optional improvement). Only blocker and major send the work back; be strict about what is major.",
     "Project guidelines and the card's own items come from what the user sent earlier work back for; their user's words show what they meant.",
-    "Every fail needs evidence, one of: file (a file in the diff that is wrong, or an existing repository file that misses something, with line when you can), or quote (the words of the card or of the user that the delivery does not meet). A fail without file or quote is discarded.",
+    "Every fail needs evidence (needs_user does not), one of: file (a file in the diff that is wrong, or an existing repository file that misses something, with line when you can), or quote (the words of the card or of the user that the delivery does not meet). A fail without file or quote is discarded.",
     "detail: one or two sentences a developer can act on.",
     // §4.2: in a shared directory the diff can hold other cards' work.
     ...(input.shared && input.checks.some((c) => c.id === GOAL_ID)
       ? [
           'This workspace is shared with other cards (not a worktree): changes in the diff that have nothing to do with this card may belong to another card. Do not fail "goal" for them; fail it only when something the user asked for is missing or wrong.',
+        ]
+      : []),
+    // §6.3 step 1 (E3): in a shared directory the commands' results do not decide and may come from other cards' work.
+    ...(input.shared && input.commands.length
+      ? ["The commands ran in this shared directory and do not decide this review: a failure there may come from another card's work or the machine's load. Do not fail a check only because a command failed."]
+      : []),
+    // §6.3 step 2 (E1): a disputed finding is judged again, but not repeated without new evidence.
+    ...(input.checks.some((c) => c.dispute)
+      ? [
+          'A check marked "disputed" failed in an earlier round and the agent disputed that finding. Judge it again: do not fail it for the same finding unless you have new evidence the agent\'s reason does not answer, and then say in detail what is new. A different problem with the check is judged as usual.',
         ]
       : []),
     // §3.4: the delivery named a worktree; the session's own working directory is the card's workspace, not the code.
@@ -64,17 +76,27 @@ export function reviewPrompt(input: LlmReviewInput): string {
     // §6.3: from round 2 only the changes since the previous delivery are shown.
     ...(input.incremental
       ? [
-          "This is a rework round: the diff holds only what changed since the previous delivery, and each check shows its previous result. Re-check the checks that did not pass last time and look for new problems in these changes. A check that passed before and is not touched by these changes needs no verdict; leave it out.",
+          "This is a rework round: the diff holds only what changed since the previous delivery, and each check shows its previous result. Re-check only the checks that did not pass last time (a previous minor result counts as passed), and look only for regressions these changes introduced. A check that still fails as it did last time keeps its severity; only a new problem that these changes did not cause may be at most minor. Each check below says whether its verdict is required or may be left out: a check marked \"may be left out\" needs no verdict unless you find a regression in it (its previous result stays otherwise); every check marked \"required\" needs one.",
+          // §3.6: with the previous review's snapshot, the files this round actually changed.
+          ...(input.changedThisRound
+            ? [
+                !input.changedThisRound.length
+                  ? "This round changed no files; every file in the diff was already changed at the previous delivery."
+                  : (input.changedThisRoundTotal ?? 0) > input.changedThisRound.length
+                    ? `This round actually changed ${input.changedThisRoundTotal} files; the first ${input.changedThisRound.length} are listed, and a diff file not listed may also be this round's work: ${input.changedThisRound.join(", ")}`
+                    : `Files this round actually changed (other files in the diff were already changed at the previous delivery and are not this round's work): ${input.changedThisRound.join(", ")}`,
+              ]
+            : []),
         ]
       : []),
-    `Reply only with JSON: {"items":[{"id","verdict","detail","file"?,"line"?,"quote"?}]}, one entry per check id${input.incremental ? " you judge" : ""}.`,
+    `Reply only with JSON: {"items":[{"id","verdict","severity"?,"detail","file"?,"line"?,"quote"?}]}, one entry per check id${input.incremental ? " you judge" : ""}.`,
     "",
     `## Card\nTitle: ${input.task.title}\nType: ${input.task.type ?? "(none)"}\nDescription:\n${cut(input.task.description || "(none)", 4000)}${input.task.images?.length ? `\nCard images (part of the description; view each with your image tool): ${input.task.images.join(", ")}` : ""}`,
-    // The built-in check's yardstick (§4.2): the user's own words, oldest first; a later one replaces an earlier one.
+    // The built-in check's yardstick (§4.2): the user's own words and answers to the agent's questions, oldest first; a later one replaces an earlier one.
     ...(input.conversation !== undefined
       ? [
           `## What the user said in this card's sessions (oldest first)\n${
-            input.conversation === null ? "(conversation unavailable)" : input.conversation.length ? input.conversation.map((m, i) => `[${i + 1}] ${m}`).join("\n\n") : "(no messages)"
+            input.conversation === null ? "(conversation unavailable)" : input.conversation.length ? input.conversation.map((m, i) => `[${i + 1}] ${conversationLine(m)}`).join("\n\n") : "(no messages)"
           }`,
         ]
       : []),
@@ -95,7 +117,14 @@ export function reviewPrompt(input: LlmReviewInput): string {
           `  kind: ${kindLabel[c.kind]}`,
           `  check: ${c.text.replace(/\n/g, " ")}`,
           ...(c.quote ? [`  user's words: ${c.quote.replace(/\s+/g, " ")}`] : []),
-          ...(c.previous ? [`  previous result: ${c.previous.state}${c.previous.detail ? ` — ${c.previous.detail.replace(/\s+/g, " ")}` : ""}`] : []),
+          ...(c.verdict ? [`  verdict: ${c.verdict === "required" ? "required" : "may be left out"}`] : []),
+          ...(c.previous ? [`  previous result: ${c.previous.state}${c.previous.severity ? ` (${c.previous.severity})` : ""}${c.previous.detail ? ` — ${c.previous.detail.replace(/\s+/g, " ")}` : ""}`] : []),
+          ...(c.dispute
+            ? [
+                `  disputed: the round ${c.dispute.round} finding was ${c.dispute.finding ? `"${c.dispute.finding.replace(/\s+/g, " ")}"` : "not kept"}`,
+                `  agent's reason: ${c.dispute.reason.replace(/\s+/g, " ")}`,
+              ]
+            : []),
         ].join("\n"),
       )
       .join("\n")}`,
@@ -121,10 +150,12 @@ export function parseReviewOutput(text: string | null | undefined, ids: readonly
   for (const item of list as Record<string, unknown>[]) {
     const id = typeof item?.id === "string" ? item.id : "";
     const verdict = item?.verdict;
-    if (!ids.includes(id) || (verdict !== "pass" && verdict !== "fail" && verdict !== "na") || out.some((v) => v.id === id)) continue;
+    if (!ids.includes(id) || (verdict !== "pass" && verdict !== "fail" && verdict !== "na" && verdict !== "needs_user") || out.some((v) => v.id === id)) continue;
+    const severity = item.severity;
     out.push({
       id,
       verdict,
+      ...((verdict === "fail" || verdict === "needs_user") && (severity === "blocker" || severity === "major" || severity === "minor") ? { severity } : {}),
       detail: typeof item.detail === "string" ? item.detail.slice(0, autoReviewLimits.detail) : "",
       ...(typeof item.file === "string" && item.file ? { file: item.file } : {}),
       ...(typeof item.line === "number" && Number.isInteger(item.line) && item.line > 0 ? { line: item.line } : {}),
@@ -142,7 +173,7 @@ export function llmReviewer(options: {
   timeoutMs?: number;
 }): LlmReview {
   const remove = options.remove ?? daemonRemoveAgent();
-  return async (input: LlmReviewInput, paseo: PaseoApi) => {
+  return async (input: LlmReviewInput, paseo: PaseoApi, signal?: AbortSignal) => {
     const settings = await options.reviewSettings();
     const chosen = settings.reviewModel;
     const models = chosen ? [chosen] : await options.summaryModels();
@@ -176,6 +207,7 @@ export function llmReviewer(options: {
       parse: (text) => parseReviewOutput(text, ids),
       remove,
       timeoutMs: options.timeoutMs ?? 15 * 60 * 1000,
+      signal,
     });
     return { model, verdicts: output };
   };

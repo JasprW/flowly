@@ -52,7 +52,7 @@ import { maxImages } from "../shared/composer";
 import { newMessageId, rememberSentImages } from "./sent-images";
 import { eventPoint, menuHandlers, useMenuOpener, type MenuEntry } from "./context-menu";
 import { useBoardView } from "./board-view";
-import { ComposerChips, useSessionConfig, type ChipMenuId } from "./session-settings";
+import { useComposerChips, useSessionConfig, type ChipMenuId } from "./session-settings";
 import { SubagentsChip } from "./subagents";
 import { RenameSession } from "./session-rename";
 import {
@@ -76,6 +76,7 @@ import { RunningDots } from "./running-motion";
 import { useKeyboardInset } from "./keyboard";
 import { composerEnterAction, createDraftBuffer, createDraftReporter, restoredDraft, type ComposerKey } from "./session-input";
 import { t, tn } from "../shared/i18n";
+import { copyIdEntries } from "./session-copy";
 
 /** Composer text area: vertical padding and the one-line height (20 px line). */
 const inputPad = 4;
@@ -223,6 +224,15 @@ function SessionPreviewView({
   const focusedRef = useRef(false);
   focusedRef.current = focused;
   const keyboard = useKeyboardInset(visible, useReducedMotion());
+  /** The session pane: chip menus open upward within it (PASEO-0.16-SPEC §3.4a). */
+  const root = useRef<View | null>(null);
+  const rootRef = useCallback(
+    (view: View | null) => {
+      root.current = view;
+      keyboard.ref(view);
+    },
+    [keyboard.ref],
+  );
   const lock = useRef(false);
   const transcript = useRef<TranscriptHandle | null>(null);
   const mounted = useRef(visible);
@@ -395,6 +405,7 @@ function SessionPreviewView({
       ...(runningNow
         ? [{ id: "stop", label: t("Stop"), icon: "Square", onPress: () => void config.apply({ stop: true }, t("Session stopped")) }]
         : []),
+      ...copyIdEntries(active, toast),
       ...(!active.archivedAt
         ? [
             { kind: "separator" as const, id: "s" },
@@ -542,6 +553,22 @@ function SessionPreviewView({
       () => onDraftChange(sessionId, draftBuffer.read().trim() ? `${draftBuffer.read()}\n${m.text}` : m.text),
       (e) => setError(message(e)),
     );
+  const chips = useComposerChips({
+    config,
+    menu: chipMenu,
+    setMenu: setChipMenu,
+    inline: false,
+    area: root,
+    lift: keyboard.inset,
+    disabled: !!active?.archivedAt,
+    onOpenInPaseo:
+      typeof navigation?.openAgent === "function"
+        ? () => {
+            setChipMenu(null);
+            openNativeSession(navigation, sessionId, hostId);
+          }
+        : undefined,
+  });
   const renderComposer = () => {
     if (!active) return null;
     return (
@@ -808,21 +835,7 @@ function SessionPreviewView({
           </View>
           <View style={{ flexDirection: "row", alignItems: "center", gap: space[2], zIndex: 2 }}>
             <View style={{ flex: 1, minWidth: 0 }}>
-              <ComposerChips
-                config={config}
-                menu={chipMenu}
-                setMenu={setChipMenu}
-                inline={false}
-                disabled={!!active.archivedAt}
-                onOpenInPaseo={
-                  typeof navigation?.openAgent === "function"
-                    ? () => {
-                        setChipMenu(null);
-                        openNativeSession(navigation, sessionId, hostId);
-                      }
-                    : undefined
-                }
-              />
+              {chips.row}
             </View>
           </View>
       </>
@@ -850,7 +863,7 @@ function SessionPreviewView({
   perfEnd("switch.preview.own", switchStart);
   return (
     <View
-      ref={keyboard.ref}
+      ref={rootRef}
       onLayout={keyboard.onLayout}
       style={{ flex: 1, minHeight: 0, minWidth: 0 }}
       // Any press inside the session counts as looking at it (does not claim the responder).
@@ -1055,6 +1068,8 @@ function SessionPreviewView({
           {renderComposer()}
         </Animated.View>
       )}
+      {/* Chip menus are drawn in the pane, above the composer, so their scroll stays inside the pane's touch bounds. */}
+      {active && chips.layer}
       {renaming && visible && active && (
         <RenameSession
           title={active.title || ""}

@@ -1,7 +1,8 @@
 import { execFile, spawn } from "node:child_process";
 import { deliveringBackgroundWork } from "./background-work";
 import { createHash, randomUUID } from "node:crypto";
-import { access, readdir, readFile, stat } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { access, lstat, readdir, readFile, readlink, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { cardImagePath } from "./card-images";
 import { promisify } from "node:util";
@@ -26,12 +27,23 @@ import {
   autoReviewRuns,
   continuesRound,
   conversationForReview,
+  userWords,
+  type ConversationEntry,
   conversationLimits,
   defaultCheckTimeoutSec,
+  demotedReason,
+  diffPaths,
+  unquoteGitPath,
   failureSummary,
+  demotionFinding,
+  sameFinding,
   goalPrompt,
   hasEvidence,
+  isMinor,
+  decisive,
   itemPassed,
+  needsUserReason,
+  notThisRoundReason,
   outputTail,
   reviewFailedRule,
   reviewFinishedAction,
@@ -41,12 +53,20 @@ import {
   reworkRule,
   reworkStage,
   rerunnablePlace,
+  roundAwaitsTurnEnd,
+  roundsUsedUp,
+  roundsUsedUpNote,
+  reviewSkippedAction,
+  shouldDemote,
 } from "../shared/auto-review";
 import { sizeOf, type CardItem, type GuardrailEntry } from "../shared/guardrails";
 import type { BoardStore } from "./store";
 import { isSummarizer } from "../shared/summary";
+import { CODEX_ANSWERS_PREFIX, questionAnswers, type TurnItem } from "../shared/memory";
+import type { AnsweredQuestions, SessionQuestions } from "./async-questions";
 import { logFailure } from "./error-report";
 import { resolveWorktree, worktreeBase } from "./review-worktree";
+import { ReviewSnapshots } from "./review-snapshots";
 
 /** The waiting marker of a person's Rerun (§3.5) carries this id prefix instead of a delivery event id. */
 const rerunWaitPrefix = "rerun:";
@@ -71,15 +91,19 @@ export type JudgedCheck = {
   /** The user's own words it came from. */
   quote?: string;
   /** Round ≥ 2: its result in the previous round. */
-  previous?: { state: string; detail?: string };
+  previous?: { state: string; severity?: string; detail?: string };
+  /** Round ≥ 2, set by the daemon (§3.6): whether the reviewer must judge it or may leave it out, its previous result staying. */
+  verdict?: "required" | "optional";
+  /** The agent disputed an earlier finding of this check (§6.3 step 2, E1): judge it, but not on that finding again without new evidence. */
+  dispute?: { finding?: string; reason: string; round: number };
 };
 /** What the review session reads (GUARDRAILS-SPEC §6.3). */
 export type LlmReviewInput = {
   task: { id: string; title: string; description: string; type?: TaskType; workspaceId: string; /** Absolute paths of the card's images (CARD-IMAGES-SPEC §5). */ images?: string[] };
   checks: JudgedCheck[];
-  /** The user's messages in the card's sessions, oldest first (§4.2); null when they could not be read. */
-  conversation?: string[] | null;
-  /** The workspace is not a worktree: the diff may hold other cards' uncommitted changes (§2 limit 3). */
+  /** What the user said in the card's sessions, oldest first: messages and answers to question tools (§4.2); null when they could not be read. */
+  conversation?: ConversationEntry[] | null;
+  /** The workspace is not a worktree: the diff may hold other cards' uncommitted changes (§2 limit 3), and commands do not decide (§6.3 step 1). */
   shared?: boolean;
   /** The card's acceptance list: the agent's own claim, context only. */
   acceptance: AcceptanceItem[];
@@ -89,6 +113,10 @@ export type LlmReviewInput = {
   diff: string;
   /** Round ≥ 2 of a rework: `diff` holds only what changed since the previous delivery (§6.3). */
   incremental?: boolean;
+  /** Rework round with the previous review's snapshot (§3.6): the paths this round actually changed, at most 200. */
+  changedThisRound?: string[];
+  /** How many paths this round changed in all; more than `changedThisRound` holds when the list was cut. */
+  changedThisRoundTotal?: number;
   /** The git worktree the delivery named (§3.4): where the delivered code is, outside the session's working directory. */
   worktree?: string;
   /** The delivering session, as the review session's parent. */
@@ -99,8 +127,18 @@ export type LlmReviewInput = {
    */
   backgroundWork?: string[];
 };
-export type LlmVerdict = { id: string; verdict: "pass" | "fail" | "na"; detail: string; file?: string; line?: number; quote?: string };
-export type LlmReview = (input: LlmReviewInput, paseo: PaseoApi) => Promise<{ model: string; verdicts: LlmVerdict[] }>;
+export type LlmVerdict = {
+  id: string;
+  verdict: "pass" | "fail" | "na" | "needs_user";
+  /** For fail and needs_user (AUTO-REVIEW-SPEC §3.6); absent means major. */
+  severity?: "blocker" | "major" | "minor";
+  detail: string;
+  file?: string;
+  line?: number;
+  quote?: string;
+};
+/** `signal` aborts when a person moves the card during the review (§3.2): stop waiting and remove the session. */
+export type LlmReview = (input: LlmReviewInput, paseo: PaseoApi, signal?: AbortSignal) => Promise<{ model: string; verdicts: LlmVerdict[] }>;
 
 const execute = promisify(execFile);
 export type Git = (cwd: string, args: string[]) => Promise<string>;
@@ -211,6 +249,17 @@ async function repoDiff(directory: string, options: { since?: string; baseRef?: 
   return text;
 }
 
+/**
+ * Every path changed since the previous delivery's commit (§3.6, the rework round's regression backstop), with
+ * `prefix` before each: the whole list, NUL-separated so Git does not quote it, where the review's diff is cut at
+ * 64 KiB. Untracked new files count too. Empty when git fails.
+ */
+export async function pathsChangedSince(directory: string, since: string, git: Git = defaultGit, prefix = ""): Promise<Set<string>> {
+  if (!shaPattern.test(since)) return new Set();
+  const [tracked, added] = await Promise.all([git(directory, ["diff", since, "--name-only", "-z"]).catch(() => ""), untrackedFiles(directory, git).catch(() => [])]);
+  return new Set([...tracked.split("\0"), ...added].filter(Boolean).map((p) => `${prefix}${p}`));
+}
+
 /** A Git repository inside a workspace directory that is not one itself (a linked root, GUARDRAILS-SPEC §6.2). */
 export type LinkedRepo = { name: string; directory: string };
 const linkedRepoLimit = 20;
@@ -274,7 +323,9 @@ export function numstatShape(...outputs: string[]): { shape: ChangeShape; paths:
       const m = /^(\d+|-)\t(\d+|-)\t(.+)$/.exec(line.trim());
       if (!m) continue;
       lines += (m[1] === "-" ? 0 : Number(m[1])) + (m[2] === "-" ? 0 : Number(m[2]));
-      paths.add(renamedTo(m[3]));
+      // Decode Git's quoting exactly once: the whole record when Git quoted all of it, else the renamed-to part.
+      const raw = m[3]!;
+      paths.add(/^"(?:[^"\\]|\\.)*"$/.test(raw) ? renamedTo(unquoteGitPath(raw)) : unquoteGitPath(renamedTo(raw)));
     }
   return { shape: { files: paths.size, lines, size: sizeOf(lines) }, paths };
 }
@@ -320,6 +371,80 @@ export async function linkedShape(repos: readonly LinkedRepo[], baseRef?: string
   return { shape: { files: paths.size, lines, size: sizeOf(lines) }, paths };
 }
 
+/**
+ * Round ≥ 2 (§3.6): a check the reviewer may leave out, its previous result staying: one that passed before, or was
+ * only minor in a file this round did not change; never one under dispute (§6.3 step 2, E1).
+ */
+export function mayOmit(prior: Pick<ReviewItem, "state" | "severity" | "file"> | undefined, disputed: boolean, changedNow: ReadonlySet<string>): boolean {
+  if (!prior || disputed) return false;
+  return itemPassed(prior) || (minorResult(prior) && !(prior.file && changedNow.has(prior.file)));
+}
+/** A minor fail or needs_user: shown, but it never decided the review (§3.6). */
+const minorResult = (i: Pick<ReviewItem, "state" | "severity">) => (i.state === "failed" || i.state === "needs_user") && isMinor(i);
+/** Lines apart within which two fails in the same file count as the same finding (§3.6). */
+const sameFindingLines = 20;
+/** Two fails in the same file, near each other or either without a line: taken as the same finding (§3.6). */
+function nearPlace(a: { file?: string; line?: number }, b: { file?: string; line?: number }): boolean {
+  if (!a.file || a.file !== b.file) return false;
+  return !a.line || !b.line || Math.abs(a.line - b.line) <= sameFindingLines;
+}
+
+/** A directory's digest (a Git submodule): its commit is not read, so the regression backstop always counts it (§3.6). */
+const directoryDigest = "dir";
+/**
+ * One path's content as a digest: a file's bytes, read as a stream, and whether it is executable; a symbolic link's
+ * target path, never followed; "dir" for a directory (a submodule); "-" when it is gone (deleted) or cannot be read.
+ */
+async function fileDigest(path: string): Promise<string> {
+  const info = await lstat(path).catch(() => null);
+  if (!info) return "-";
+  if (info.isDirectory()) return directoryDigest;
+  if (info.isSymbolicLink()) {
+    const target = await readlink(path).catch(() => null);
+    // The marker stays outside the hash, so a file whose text equals the target never matches a link.
+    return target === null ? "-" : `link:${createHash("sha1").update(target).digest("hex")}`;
+  }
+  const hash = createHash("sha1");
+  // Git tracks the executable bit: a mode change alone is a change. Other files keep their earlier digest.
+  if (info.mode & 0o111) hash.update("exec:");
+  try {
+    for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
+  } catch {
+    return "-";
+  }
+  return hash.digest("hex");
+}
+/**
+ * The review fingerprint's content digest (AUTO-REVIEW-SPEC §3.6): the working-tree content of each path this
+ * delivery changed, under `directory` (a linked root's paths carry the repository's name), as one 16-character digest
+ * over the sorted "path digest" lines. A commit or push leaves it as it is; editing one of these files changes it.
+ */
+export async function contentDigest(directory: string, paths: Iterable<string>): Promise<string> {
+  return (await contentSnapshot(directory, paths)).digest;
+}
+/** The content digest with each path's own digest, kept for the next rework round's regression backstop (§3.6). */
+export async function contentSnapshot(directory: string, paths: Iterable<string>): Promise<{ digest: string; files: Map<string, string> }> {
+  const sorted = [...new Set(paths)].sort();
+  // One file at a time, so memory stays at one read chunk however large the delivery's files are.
+  const files = new Map<string, string>();
+  for (const p of sorted) files.set(p, await fileDigest(join(directory, p)));
+  const digest = createHash("sha1").update(sorted.map((p) => `${p} ${files.get(p)}`).join("\n")).digest("hex").slice(0, 16);
+  return { digest, files };
+}
+/**
+ * The paths whose content differs from `before` (path → digest at the previous review's start, §3.6): of `candidates`
+ * and of `before`'s own paths. A path `before` does not hold had the previous commit's content then, so it differs; a
+ * directory (a submodule, whose commit is not read) always counts.
+ */
+export async function changedFrom(directory: string, before: ReadonlyMap<string, string>, candidates: Iterable<string>): Promise<Set<string>> {
+  const out = new Set<string>();
+  for (const p of new Set([...candidates, ...before.keys()])) {
+    const now = await fileDigest(join(directory, p));
+    if (now === directoryDigest || now !== before.get(p)) out.add(p);
+  }
+  return out;
+}
+
 /** A file the model cited, as a repository-relative path; null when it points outside the workspace. */
 export function repoPath(directory: string, file: string): string | null {
   const trimmed = file.trim().replace(/^\.\//, "");
@@ -331,10 +456,15 @@ export function repoPath(directory: string, file: string): string | null {
 }
 
 /**
- * The user's messages in the card's sessions (§4.2): the projected tail of each session in its workspace, Flowly's own
- * temporary sessions left out. null when Paseo could not list them; one unreadable session is skipped.
+ * What the user said in the card's sessions (§4.2): their messages and their answers in a question tool (as
+ * "question → answer", E2), from the projected tail of each session in its workspace, Flowly's own temporary sessions
+ * left out. null when Paseo could not list them; one unreadable session is skipped.
  */
-export async function readConversation(task: Pick<Task, "workspaceId">, paseo: PaseoApi): Promise<string[] | null> {
+export async function readConversation(
+  task: Pick<Task, "workspaceId">,
+  paseo: PaseoApi,
+  questions: (agentId: string) => SessionQuestions = () => ({ answered: [], known: () => false }),
+): Promise<ConversationEntry[] | null> {
   const ids: string[] = [];
   let cursor: string | undefined;
   try {
@@ -347,23 +477,129 @@ export async function readConversation(task: Pick<Task, "workspaceId">, paseo: P
     logFailure("Flowly auto review could not list the card's sessions:", e);
     return null;
   }
-  const messages: { at: string; text: string }[] = [];
+  const messages: { at: string; text: string; ask?: string }[] = [];
   for (const id of ids) {
-    const res = await paseo.agents
-      .ref(id)
-      .timeline.refetch({ direction: "tail", limit: conversationLimits.perSession, projection: "projected" })
-      .catch(() => null);
-    for (const entry of (res?.entries || []) as { timestamp?: string; item?: { type?: unknown; text?: unknown } }[])
-      if (entry.item?.type === "user_message" && typeof entry.item.text === "string") messages.push({ at: entry.timestamp || "", text: entry.item.text });
+    const handle = paseo.agents.ref(id);
+    const res = await handle.timeline.refetch({ direction: "tail", limit: conversationLimits.perSession, projection: "projected" }).catch(() => null);
+    const entries = ((res?.entries || []) as { timestamp?: string; item?: TurnItem }[]).filter((e) => e.item);
+    const asked = questions(id);
+    // Pairing a Codex answers message needs every question call of the session; read back to its start only then.
+    const before = res && res.hasOlder !== false && entries.some((e) => answersText(e.item!, asked.answered) !== null) ? await olderEntries(handle, res) : res ? [] : null;
+    const calls = before ? answeredCalls([...before, ...entries], asked, before.length, (res as TimelinePage | null)?.epoch) : new Map<number, AnsweredQuestions>();
+    for (const [index, entry] of entries.entries()) {
+      const at = entry.timestamp || "";
+      const item = entry.item!;
+      if (item.type === "user_message" && typeof item.text === "string") {
+        const call = calls.get(index);
+        if (call) for (const qa of call.pairs) messages.push({ at, text: qa.text, ask: qa.ask });
+        else messages.push({ at, text: item.text });
+        continue;
+      }
+      // Answers given in AskUserQuestion or Codex request_user_input (tool calls with structured questions).
+      for (const qa of questionAnswers([item])) messages.push({ at, text: qa.text, ask: qa.ask });
+    }
   }
   return conversationForReview(messages);
 }
 
-export type CheckRun = { exitCode: number | null; timedOut: boolean; spawnError?: string; ms: number; output: string };
-/** Runs one check as an argument array in `cwd`, never through a shell. */
-export type RunCheck = (argv: readonly string[], cwd: string, timeoutMs: number) => Promise<CheckRun>;
 
-export const runCheck: RunCheck = (argv, cwd, timeoutMs) =>
+/** How far back the review reads a session to find all its question calls before pairing (§4.2, E2). */
+export const pairingHistoryLimit = 2000;
+/**
+ * How far apart a Codex answers message and its call's answer may be (§4.2 ⑤): Paseo sends the message when the user
+ * submits the answer, seconds from the hook; the same text typed by hand after a rewind comes much later.
+ */
+export const answerMessageWindowMs = 60_000;
+
+type TimelineEntry = { timestamp?: string; item?: TurnItem };
+type TimelinePage = { entries: unknown[]; hasOlder: boolean; startCursor: { epoch: string; seq: number } | null; epoch: string; reset?: boolean; staleCursor?: boolean; error?: string | null };
+
+/** A Codex answers message that some answered call of the session built, character for character; null otherwise. */
+function answersText(item: TurnItem, answered: readonly AnsweredQuestions[]): string | null {
+  if (item.type !== "user_message" || typeof item.text !== "string") return null;
+  const text = item.text;
+  return text.startsWith(CODEX_ANSWERS_PREFIX) && answered.some((a) => a.message === text) ? text : null;
+}
+
+/**
+ * Whether a message at this timeline time, read in this timeline epoch, is certainly the one Paseo sent for this answered
+ * call: within the window of the answer (§4.2 ⑤), and the epoch read when the call was asked, before the message, is
+ * still the timeline's, so no rewind came since (§4.2 ⑥). An unreadable time is not.
+ */
+function sentFor(call: AnsweredQuestions, timestamp: string | undefined, epoch: string | undefined): boolean {
+  const at = timestamp ? Date.parse(timestamp) : NaN;
+  return Number.isFinite(at) && Math.abs(at - call.answeredAt) <= answerMessageWindowMs && !!epoch && call.asked?.epoch === epoch && call.asked.at < at;
+}
+
+/** The session's entries before `first`, back to its start; null when the start is out of reach or the timeline changed. */
+async function olderEntries(handle: { timeline: { refetch: (options: never) => Promise<unknown> } }, first: TimelinePage): Promise<TimelineEntry[] | null> {
+  let out: TimelineEntry[] = [];
+  let last = first;
+  // Every entry read counts toward the limit, with or without an item; reaching the start at exactly the limit is fine.
+  let read = 0;
+  while (last.hasOlder !== false) {
+    const room = pairingHistoryLimit - read;
+    if (!last.startCursor || room <= 0) return null;
+    const options = { direction: "before", cursor: last.startCursor, limit: Math.min(conversationLimits.perSession, room), projection: "projected" };
+    const next = (await handle.timeline.refetch(options as never).catch(() => null)) as TimelinePage | null;
+    if (!next || next.error || next.reset || next.staleCursor || next.epoch !== first.epoch || !next.entries.length || next.entries.length > room) return null;
+    read += next.entries.length;
+    out = [...(next.entries as TimelineEntry[]).filter((e) => e.item), ...out];
+    last = next;
+  }
+  return out;
+}
+
+/**
+ * Which Codex async answers message of a session was sent for which answered call (§4.2, E2), from the session's whole
+ * timeline (`entries`; the review's own window starts at `offset`, and the map is keyed by window index). A message is
+ * read as a call's answers only when its owner is certain:
+ * - it is the message Paseo built from that call's titles and answers, character for character;
+ * - the call's own `request_user_input_async` tool call (its first one: Paseo may add the answered one later) is in
+ *   the timeline and comes before the message. A call the hooks answered that is not in the timeline was removed by a
+ *   rewind (Paseo keeps the calls it finds there, `reconcileAsyncQuestionsAfterRewind`) and is left out;
+ * - no call whose outcome the hooks do not know (asked before a plugin reload, for one) comes before the message: it
+ *   may have sent the same text;
+ * - two calls can build the same text, so the messages of one text are paired with the calls of that text only when
+ *   there are as many of each, in order (the timeline shows the answers messages in the order the user answered, and
+ *   the calls are kept in that order too), each call asked before its message;
+ * - each message is in the timeline within a minute of its call's answer: Paseo sends it when the user submits the
+ *   answer;
+ * - the timeline has not been rewound since the call was answered: the epoch the hook read when the call was asked is
+ *   the one this read has (an epoch never comes back), and that read finished before the message. A rewind may have
+ *   removed the real message, and the same text typed by hand afterwards, however soon, cannot be told from it.
+ * Anything else (a rewind that removed an answer but kept its question, the same text typed again after a rewind, a
+ * timeline whose start is out of reach) leaves every message of that text whole.
+ */
+function answeredCalls(entries: readonly TimelineEntry[], questions: SessionQuestions, offset: number, epoch: string | undefined): Map<number, AnsweredQuestions> {
+  const out = new Map<number, AnsweredQuestions>();
+  const askedAt = new Map<string, number>();
+  const byText = new Map<string, number[]>();
+  for (const [i, { item }] of entries.entries()) {
+    if (item?.type === "tool_call" && item.name === "request_user_input_async" && typeof item.callId === "string" && !askedAt.has(item.callId)) askedAt.set(item.callId, i);
+    const text = item ? answersText(item, questions.answered) : null;
+    if (text) byText.set(text, [...(byText.get(text) ?? []), i]);
+  }
+  const inAnswerOrder = [...questions.answered].reverse();
+  for (const [text, at] of byText) {
+    const kept = inAnswerOrder.filter((a) => a.message === text && askedAt.has(a.callId));
+    if (kept.length !== at.length) continue;
+    const last = at[at.length - 1]!;
+    if ([...askedAt].some(([callId, i]) => i < last && !questions.known(callId))) continue;
+    if (kept.some((a, n) => askedAt.get(a.callId)! > at[n]!)) continue;
+    if (kept.some((a, n) => !sentFor(a, entries[at[n]!]!.timestamp, epoch))) continue;
+    at.forEach((index, n) => {
+      if (index >= offset) out.set(index - offset, kept[n]!);
+    });
+  }
+  return out;
+}
+
+export type CheckRun = { exitCode: number | null; timedOut: boolean; spawnError?: string; ms: number; output: string };
+/** Runs one check as an argument array in `cwd`, never through a shell; `signal` stops it and its children at once. */
+export type RunCheck = (argv: readonly string[], cwd: string, timeoutMs: number, signal?: AbortSignal) => Promise<CheckRun>;
+
+export const runCheck: RunCheck = (argv, cwd, timeoutMs, signal) =>
   new Promise((resolve) => {
     const started = Date.now();
     let output = "",
@@ -372,6 +608,11 @@ export const runCheck: RunCheck = (argv, cwd, timeoutMs) =>
     const keep = (chunk: Buffer) => {
       output = (output + chunk.toString("utf8")).slice(-autoReviewLimits.tail * 2);
     };
+    // A person moved the card before the command started (§3.2): it does not start.
+    if (signal?.aborted) {
+      resolve({ exitCode: null, timedOut: false, spawnError: "Stopped.", ms: 0, output: "" });
+      return;
+    }
     // Its own process group, so a timeout also stops the test runner's workers.
     const group = process.platform !== "win32";
     const child = spawn(argv[0], argv.slice(1), {
@@ -388,15 +629,21 @@ export const runCheck: RunCheck = (argv, cwd, timeoutMs) =>
         // Already gone.
       }
     };
-    const timer = setTimeout(() => {
-      timedOut = true;
+    const stop = () => {
       kill("SIGTERM");
       setTimeout(() => kill("SIGKILL"), 5000).unref();
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      stop();
     }, timeoutMs);
+    // A person moved the card (§3.2): the whole process group goes now, not at the timeout.
+    signal?.addEventListener("abort", stop, { once: true });
     const finish = (run: Omit<CheckRun, "ms" | "output" | "timedOut">) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
       resolve({ ...run, timedOut, ms: Date.now() - started, output });
     };
     child.stdout?.on("data", keep);
@@ -466,13 +713,14 @@ export async function changedRepos(repos: readonly LinkedRepo[], since: string |
  * null when it applies in none. The failing run's output names its repository; the time is the sum; `ran` lists the
  * repositories it ran in, the failing one last.
  */
-export async function runInRepos(run: RunCheck, argv: readonly string[], repos: readonly LinkedRepo[], timeoutMs: number): Promise<(CheckRun & { ran: string[] }) | null> {
+export async function runInRepos(run: RunCheck, argv: readonly string[], repos: readonly LinkedRepo[], timeoutMs: number, signal?: AbortSignal): Promise<(CheckRun & { ran: string[] }) | null> {
   let ms = 0;
   const ran: string[] = [];
   for (const repo of repos) {
+    if (signal?.aborted) break;
     if (!(await commandApplies(argv, repo.directory))) continue;
     ran.push(repo.name);
-    const result = await run(argv, repo.directory, timeoutMs);
+    const result = await run(argv, repo.directory, timeoutMs, signal);
     ms += result.ms;
     if (result.exitCode !== 0 || result.timedOut || result.spawnError) return { ...result, ms, ran, output: `[${repo.name}]\n${result.output}` };
   }
@@ -504,7 +752,7 @@ export type AutoReviewDeps = {
   /** The project's guardrails; absent: only the built-in check runs. */
   guardrails?: ReviewGuardrails;
   /** The user's messages in the card's sessions (§4.2), for the built-in check; null when unreadable. */
-  conversation?: (task: Task, paseo: PaseoApi) => Promise<string[] | null>;
+  conversation?: (task: Task, paseo: PaseoApi) => Promise<ConversationEntry[] | null>;
   /** The diff the review session reads; `reviewDiff` by default. */
   diff?: (directory: string, since?: string, baseRef?: string) => Promise<string>;
   /** The delivery's shape; `reviewShape` by default. */
@@ -514,6 +762,8 @@ export type AutoReviewDeps = {
   run?: RunCheck;
   git?: Git;
   clock?: () => number;
+  /** Where review snapshots persist (§3.6); `<plugin data>/review-snapshots` by default. */
+  snapshots?: ReviewSnapshots;
 };
 
 const fileExists = (path: string) =>
@@ -522,6 +772,19 @@ const fileExists = (path: string) =>
     () => false,
   );
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+
+/** How long a review waits for its delivering turn's `agent.turn_ended` (with `byUser`) before it counts the round (§3.3). */
+const lifecycleWaitMs = 15_000;
+/** What the fingerprint compares at the end (§3.6): the content digest, else HEAD and dirty when git could not tell. */
+type Measured = { content?: string; head?: GitHead | null };
+type Outcome = { task: Task; review: NonNullable<Task["review"]>; rework: boolean };
+/** A result held while A1 has the card out of In review (§3.2), applied when A1r brings it back unchanged. In memory only. */
+type HeldReview = {
+  startedAt: string;
+  measure: () => Promise<Measured>;
+  previous?: readonly ReviewItem[];
+  words: ReadonlyMap<string, string>;
+};
 
 /**
  * The automatic review of agent deliveries (AUTO-REVIEW-SPEC, GUARDRAILS-SPEC §6): runs the project's commands in the
@@ -533,6 +796,12 @@ export class AutoReviewService {
   private chains = new Map<string, Promise<void>>();
   /** Deliveries waiting for their session's turn to end, by session. */
   private pending = new Map<string, DeliveredReview>();
+  /** The running review of each card, so a person's move can stop it at once (§3.2). */
+  private active = new Map<string, { startedAt: string; abort: AbortController }>();
+  /** Results held while the card was out of In review (§3.2), by card. */
+  private held = new Map<string, HeldReview>();
+  /** Each card's latest review start: its per-file content digests (§3.6), kept on disk across restarts. */
+  readonly snapshots: ReviewSnapshots;
   private readonly run: RunCheck;
   private readonly git: Git;
   private readonly clock: () => number;
@@ -543,6 +812,7 @@ export class AutoReviewService {
     this.run = deps.run ?? runCheck;
     this.git = deps.git ?? defaultGit;
     this.clock = deps.clock ?? (() => Date.now());
+    this.snapshots = deps.snapshots ?? new ReviewSnapshots(store.directory);
   }
 
   /**
@@ -569,6 +839,57 @@ export class AutoReviewService {
         await this.clearWaiting(delivery.taskId, delivery.eventId);
       }
     });
+  }
+
+  /**
+   * A person moved the card out of In review or archived it while its review ran (§3.2): the store already recorded
+   * the review as cancelled in that write; this stops its commands and its review session now.
+   */
+  stop(taskId: string) {
+    this.held.delete(taskId);
+    const running = this.active.get(taskId);
+    if (!running) return;
+    this.active.delete(taskId);
+    running.abort.abort();
+  }
+
+  /**
+   * The card came back to In review (A1r, §3.2) while a result of it was held: apply that result when the delivery's
+   * content and workpad are unchanged, else drop it (Cancelled). Never throws.
+   */
+  restored(taskId: string, paseo: PaseoApi) {
+    const held = this.held.get(taskId);
+    if (!held) return Promise.resolve();
+    return this.store.read().then((board) => {
+      const task = board.tasks.find((t) => t.id === taskId);
+      if (!task || task.review?.startedAt !== held.startedAt || !task.review.held) {
+        this.held.delete(taskId);
+        return;
+      }
+      if (task.status !== "in_review" || task.reviewWaiting) return;
+      return this.enqueue(task.projectId, taskId, () => this.resume(taskId, held, paseo));
+    });
+  }
+
+  private async resume(taskId: string, held: HeldReview, paseo: PaseoApi) {
+    if (this.held.get(taskId) !== held) return;
+    this.held.delete(taskId);
+    const after = await held.measure();
+    const outcome = await this.store.transaction<Outcome | null>((b) => {
+      const t = b.tasks.find((x) => x.id === taskId);
+      const project = t && b.projects.find((p) => p.id === t.projectId);
+      const r = t?.review;
+      if (!t || !project || !r || r.startedAt !== held.startedAt || !r.held || t.archivedAt || t.status !== "in_review" || t.reviewWaiting) return { value: null, changed: false };
+      const finishedAt = this.now();
+      const { held: _held, reason: _reason, ...rest } = r;
+      if (this.changedSince(b, t, rest, after)) {
+        t.review = { ...rest, state: "cancelled", reason: "The card, its workpad or its code changed during the review.", finishedAt };
+        this.store.event(b, { taskId: t.id, actor: "system", action: reviewFinishedAction, agentId: r.trigger.agentId, note: "Auto review cancelled: the card changed during the review" });
+        return { value: null, changed: true };
+      }
+      return this.conclude(b, t, project, { ...rest, state: "running" }, finishedAt);
+    });
+    if (outcome) await this.afterFinish(outcome, held.previous, held.words, undefined, paseo);
   }
 
   /** Clears the card's waiting marker (§3.1) if it is still the one this delivery set. */
@@ -727,6 +1048,36 @@ export class AutoReviewService {
         })
       : null;
     const words = guard?.words ?? new Map<string, string>();
+    // The round, and whether the rework rounds are used up, count turns a person started (§3.3): when that depends on a
+    // turn whose end is not recorded yet (the delivering one), wait for that end, with its byUser, at most 15 s.
+    if (lifecycleRecorded && !manual) {
+      const fresh = await this.store.read();
+      const t = fresh.tasks.find((x) => x.id === delivery.taskId);
+      if (t && roundAwaitsTurnEnd(fresh.events, t.id, t.review)) await Promise.race([lifecycleRecorded, new Promise((resolve) => setTimeout(resolve, lifecycleWaitMs).unref())]);
+    }
+    // The content digest (§3.6): the paths this delivery changed, under the directory they are relative to, and, in the
+    // card's own worktree, every path that differs from the start's commit (so an edit or new file outside that set
+    // after the start changes it; a commit of the same content leaves it as it was). A shared directory leaves those
+    // out: other sessions' edits there would cancel every review (D6).
+    const contentPaths = measured ? [...measured.paths] : null;
+    const startSha = head?.sha;
+    const startRepos = repoShas;
+    const changedAfter = async (): Promise<string[]> => {
+      if (!where?.worktree) return [];
+      const sets = linked.length
+        ? await Promise.all(linked.map((r) => (startRepos?.[r.name] ? pathsChangedSince(r.directory, startRepos[r.name]!, this.git, `${r.name}/`) : new Set<string>())))
+        : [startSha ? await pathsChangedSince(where.directory, startSha, this.git) : new Set<string>()];
+      return sets.flatMap((set) => [...set]);
+    };
+    const snapshotNow = async () => (where && contentPaths ? await contentSnapshot(where.directory, [...contentPaths, ...(await changedAfter())]).catch(() => undefined) : undefined);
+    const digestNow = async () => (await snapshotNow())?.digest;
+    const snapshot = await snapshotNow();
+    const content = snapshot?.digest;
+    const measure = async (): Promise<Measured> => {
+      if (!where) return {};
+      if (content !== undefined) return { content: await digestNow() };
+      return { head: linked.length ? (await linkedHead(linked, this.git, this.now())).head : await readHead(where.directory, this.git, this.now()) };
+    };
     const startedAt = this.now();
     const started = await this.store.transaction<{ previous?: Task["review"]; round: number } | null>((b) => {
       const t = b.tasks.find((x) => x.id === delivery.taskId);
@@ -734,24 +1085,40 @@ export class AutoReviewService {
       // Waiting ends in the same write the review starts in, so the card never shows the previous result meanwhile.
       if (t.reviewWaiting?.eventId === (manual ? waitId : delivery.eventId)) delete t.reviewWaiting;
       const previous = t.review;
+      // The rework rounds are used up and no person has stepped in since (§3.3): the agent's delivery is not reviewed;
+      // the card keeps the failed result for a person to decide.
+      if (!manual && roundsUsedUp(b.events, t.id, previous)) {
+        this.store.event(b, { taskId: t.id, actor: "system", action: reviewSkippedAction, agentId: delivery.agentId, note: roundsUsedUpNote(previous!.maxRounds) });
+        return { value: null, changed: true };
+      }
       const round = !manual && continuesRound(b.events, t.id, previous) ? previous!.round + 1 : 1;
-      const disputes = new Map((t.disputes || []).map((d) => [d.id, d.reason]));
-      // A disputed finding is not checked again: it is recorded as disputed with the agent's reason (§6.3, B7).
-      const queued = (id: string) =>
-        disputes.has(id) ? { state: "disputed" as const, disputeReason: clip(disputes.get(id)!, 300) } : { state: "queued" as const };
+      const disputes = new Map((t.disputes || []).map((d) => [d.id, d]));
+      // A dispute is about one finding, not the whole check (E1): a judged check is judged again with the dispute in its
+      // input; a deciding command is skipped as disputed only at the commit it failed on, and only while it is the command
+      // that failed (an edited command runs). A command that does not decide (observing, or in a shared directory) always
+      // runs, so its result stays visible.
+      const queued = (id: string, gating: boolean, argv: readonly string[]) => {
+        const d = disputes.get(id);
+        const same = !!d?.argv && d.argv.length === argv.length && d.argv.every((a, n) => a === argv[n]);
+        return gating && same && d?.sha && d.sha === head?.sha ? { state: "disputed" as const, disputeReason: clip(d.reason, 300) } : { state: "queued" as const };
+      };
+      const judgedState = (id: string) => ({ state: "queued" as const, ...(disputes.has(id) ? { disputeReason: clip(disputes.get(id)!.reason, 300) } : {}) });
+      // In a shared directory commands run and show their result but do not decide (§6.3 step 1, E3).
+      const shared = !where?.worktree;
       const items: ReviewItem[] = [
         ...(guard?.commands || []).map((c) => ({
           id: c.id,
           kind: "command" as const,
           name: clip(c.text, 200),
           // An observing command runs and shows its result but never decides the review (§4.5).
-          gating: c.state === "active",
+          gating: c.state === "active" && !shared,
           argv: [...(c.argv || [])],
-          ...queued(c.id),
+          ...queued(c.id, c.state === "active" && !shared, c.argv || []),
         })),
-        { id: GOAL_ID, kind: "goal" as const, name: GOAL_NAME, gating: true, ...queued(GOAL_ID) },
-        ...(guard?.guidelines || []).map((g) => ({ id: g.id, kind: "guideline" as const, name: clip(g.text, 200), gating: true, ...queued(g.id) })),
-        ...(guard?.items || []).map((i) => ({ id: i.id, kind: "item" as const, name: clip(i.text, 200), gating: true, ...queued(i.id) })),
+        { id: GOAL_ID, kind: "goal" as const, name: GOAL_NAME, gating: true, ...judgedState(GOAL_ID) },
+        ...(guard?.guidelines || []).map((g) => ({ id: g.id, kind: "guideline" as const, name: clip(g.text, 200), gating: true, ...judgedState(g.id) })),
+        // A demoted card item is judged and shown but never decides (§3.6).
+        ...(guard?.items || []).map((i) => ({ id: i.id, kind: "item" as const, name: clip(i.text, 200), gating: !i.observing, ...(i.observing ? { reason: demotedReason } : {}), ...judgedState(i.id) })),
       ].slice(0, 40);
       t.review = {
         trigger: { eventId: manual ? "" : delivery.eventId, agentId: delivery.agentId, from: delivery.from },
@@ -764,8 +1131,9 @@ export class AutoReviewService {
           ...(head?.sha ? { sha: head.sha } : {}),
           ...(repoShas && Object.keys(repoShas).length ? { repos: repoShas } : {}),
           dirty: !!head?.dirty,
+          ...(content ? { content } : {}),
         },
-        shared: !where?.worktree,
+        shared,
         ...(delivery.worktree ? { worktree: delivery.worktree } : {}),
         ...(measured ? { shape: measured.shape } : {}),
         items,
@@ -775,6 +1143,50 @@ export class AutoReviewService {
       return { value: { previous, round }, changed: true };
     });
     if (!started) return;
+    // A new review replaces a held one (§3.2).
+    this.held.delete(delivery.taskId);
+    // Registered before any further wait, so a person's move stops it from here on (§3.2).
+    const abort = new AbortController();
+    this.active.set(delivery.taskId, { startedAt, abort });
+    try {
+      // The previous review's per-file snapshot (§3.6), when it is the one this round continues; this review's replaces it.
+      const kept = await this.snapshots.get(delivery.taskId).catch(() => undefined);
+      const previousFiles = kept && kept.startedAt === started.previous?.startedAt ? kept.files : undefined;
+      await this.snapshots
+        .set(delivery.taskId, snapshot ? { startedAt, files: snapshot.files } : undefined)
+        .catch((e) => logFailure("Auto review snapshot not saved:", e, delivery.taskId));
+      await this.conduct(delivery, manual, paseo, lifecycleRecorded, { task, baseRef, where, whereUnavailable, linked, measured, guard, words, startedAt, started, measure, signal: abort.signal, head, previousFiles });
+    } finally {
+      if (this.active.get(delivery.taskId)?.abort === abort) this.active.delete(delivery.taskId);
+    }
+  }
+
+  /** The review after it started: commands, the review session, the result and what follows from it. */
+  private async conduct(
+    delivery: DeliveredReview,
+    manual: boolean,
+    paseo: PaseoApi,
+    lifecycleRecorded: Promise<boolean> | undefined,
+    ctx: {
+      task: Task;
+      baseRef: string | undefined;
+      where: { directory: string; worktree: boolean } | null;
+      whereUnavailable: string;
+      linked: LinkedRepo[];
+      measured: { shape: ChangeShape; paths: Set<string> } | null;
+      guard: Awaited<ReturnType<ReviewGuardrails["reviewInput"]>> | null;
+      words: Map<string, string>;
+      startedAt: string;
+      started: { previous?: Task["review"]; round: number };
+      measure: () => Promise<Measured>;
+      signal: AbortSignal;
+      /** HEAD when the review started: a failed command is rerun only at this commit (flaky, §6.3 step 1). */
+      head: { sha?: string } | null;
+      /** Each path's digest at the previous review's start (§3.6); absent after a plugin restart. */
+      previousFiles?: ReadonlyMap<string, string>;
+    },
+  ) {
+    const { task, baseRef, where, whereUnavailable, linked, measured, guard, words, startedAt, started, measure, signal, head, previousFiles } = ctx;
     const items = (await this.current(delivery.taskId, startedAt))?.items ?? [];
     const set = (id: string, patch: Partial<ReviewItem>) => this.updateItems(delivery.taskId, startedAt, [id], patch);
     if (!where) {
@@ -783,16 +1195,30 @@ export class AutoReviewService {
       // Every active and observing command runs, in list order; each result shows as soon as it is in (§6.3 step 1).
       const runIn = linked.length ? await changedRepos(linked, task.createdAt, this.git) : [];
       for (const item of items) {
+        if (signal.aborted) return;
         if (item.kind !== "command" || item.state !== "queued") continue;
         const entry = guard?.commands.find((c) => c.id === item.id);
         await set(item.id, { state: "running" });
         const timeout = (entry?.timeoutSec ?? defaultCheckTimeoutSec) * 1000;
-        const run: (CheckRun & { ran?: string[] }) | null = linked.length ? await runInRepos(this.run, item.argv || [], runIn, timeout) : await this.run(item.argv || [], where.directory, timeout);
+        const once = () => (linked.length ? runInRepos(this.run, item.argv || [], runIn, timeout, signal) : this.run(item.argv || [], where.directory, timeout, signal));
+        let run: (CheckRun & { ran?: string[] }) | null = await once();
+        if (signal.aborted) return;
         if (!run) {
           await set(item.id, { state: "skipped", reason: runIn.length < linked.length ? "No repository this delivery changed has this command." : "No repository in this workspace has this command." });
           continue;
         }
-        const tail = outputTail(run.output, autoReviewLimits.tail);
+        let flaky: { ms: number; output: string } | undefined;
+        // A gating command that failed runs once more at the same commit; passing then is flaky, not a failure (§6.3 step 1, E3).
+        if (item.gating && run.exitCode !== 0 && !run.timedOut && !run.spawnError && head?.sha) {
+          const now = linked.length ? (await linkedHead(linked, this.git, this.now())).head : await readHead(where.directory, this.git, this.now());
+          const again = now?.sha === head.sha ? await once() : null;
+          // A rerun that cannot start or times out says nothing about the code: the first failure stands.
+          if (again && !again.timedOut && !again.spawnError) {
+            if (again.exitCode === 0) flaky = { ms: run.ms, output: run.output };
+            run = { ...again, ms: run.ms + again.ms };
+          } else if (again) run = { ...run, ms: run.ms + again.ms };
+        }
+        const tail = outputTail(flaky ? flaky.output : run.output, autoReviewLimits.tail);
         const passed = run.exitCode === 0 && !run.timedOut && !run.spawnError;
         // A command that cannot start or times out is the review's problem, not the agent's (§3.2 Unavailable).
         const state = passed ? "passed" : run.spawnError || run.timedOut ? "unavailable" : "failed";
@@ -801,26 +1227,48 @@ export class AutoReviewService {
           exitCode: run.exitCode,
           ...(run.timedOut ? { timedOut: true } : {}),
           ms: Math.max(0, Math.round(run.ms)),
-          ...(!passed && tail ? { tail } : {}),
+          ...((!passed || flaky) && tail ? { tail } : {}),
+          ...(flaky ? { flaky: true, reason: "Failed once and passed when run again at the same commit." } : {}),
           ...(run.ran ? { detail: `Ran in ${run.ran.join(", ")}.`.slice(0, autoReviewLimits.detail) } : {}),
           ...(run.spawnError ? { reason: `Could not start: ${run.spawnError}`.slice(0, autoReviewLimits.reason) } : {}),
           ...(run.timedOut ? { reason: `Timed out after ${timeout / 1000} s.` } : {}),
         });
       }
-      await this.judge(delivery, startedAt, baseRef === task.baseRef ? task : { ...task, baseRef }, started.round > 1 && !manual && started.previous?.worktree === delivery.worktree ? started.previous : undefined, guard, where, linked, measured?.paths ?? new Set(), paseo);
+      await this.judge(delivery, startedAt, baseRef === task.baseRef ? task : { ...task, baseRef }, started.round > 1 && !manual && started.previous?.worktree === delivery.worktree ? started.previous : undefined, guard, where, linked, measured?.paths ?? new Set(), paseo, signal, previousFiles);
+      if (signal.aborted) return;
     }
-    const after = !where ? null : linked.length ? (await linkedHead(linked, this.git, this.now())).head : await readHead(where.directory, this.git, this.now());
-    const outcome = await this.finish(delivery.taskId, startedAt, where ? after : undefined);
+    const after = await measure();
+    const outcome = await this.finish(delivery.taskId, startedAt, after);
+    if (outcome === "held") {
+      this.held.set(delivery.taskId, { startedAt, measure, previous: started.previous?.items, words });
+      return;
+    }
     if (!outcome) return;
-    // The three signals and retirement (§6.6, §6.7); a failure here never changes the review.
+    await this.afterFinish(outcome, started.previous?.items, words, lifecycleRecorded, paseo);
+  }
+
+  /** What follows a finished review: guardrail counts, then the rework message when it asked for rework. */
+  private async afterFinish(outcome: Outcome, previous: readonly ReviewItem[] | undefined, words: ReadonlyMap<string, string>, lifecycleRecorded: Promise<boolean> | undefined, paseo: PaseoApi) {
+    const startedAt = outcome.review.startedAt;
+    const taskId = outcome.task.id;
+    // The three signals and retirement (§6.6, §6.7); a minor finding counts as na. A failure here never changes the review.
+    const counted = (list: readonly ReviewItem[]) => list.map((i) => (i.state === "failed" && isMinor(i) ? { ...i, state: "na" as const } : i));
     if (this.deps.guardrails)
       await this.deps.guardrails
-        .reviewed({ projectId: outcome.task.projectId, taskId: outcome.task.id, items: outcome.review.items, previous: started.previous?.items, disputed: (outcome.task.disputes || []).map((d) => d.id) })
-        .catch((e) => logFailure("Flowly guardrail counts not updated:", e, outcome.task.id));
+        .reviewed({
+          projectId: outcome.task.projectId,
+          taskId,
+          // A minor failure sent nothing back, so it counts as na (§3.6).
+          items: counted(outcome.review.items),
+          // Only a decisive failure was sent back, so only it can be caught (§6.6).
+          previous: previous && counted(previous.filter((i) => i.gating)),
+          disputed: (outcome.task.disputes || []).map((d) => d.id),
+        })
+        .catch((e) => logFailure("Flowly guardrail counts not updated:", e, taskId));
     if (!outcome.rework) return;
     // Compute the review immediately, but never start a rework turn before its predecessor is recorded.
     if (lifecycleRecorded && !(await lifecycleRecorded)) {
-      await this.markUnavailable(delivery.taskId, startedAt, "The delivering turn could not be recorded, so the rework message was not sent.");
+      await this.markUnavailable(taskId, startedAt, "The delivering turn could not be recorded, so the rework message was not sent.");
       return;
     }
     const live = await this.deps.sessionLive(outcome.review.trigger.agentId, outcome.task, paseo).catch(() => false);
@@ -833,7 +1281,7 @@ export class AutoReviewService {
           },
         )
       : false;
-    if (!sent) await this.markUnavailable(delivery.taskId, startedAt, "The delivering session is no longer available, so the rework message was not sent.");
+    if (!sent) await this.markUnavailable(taskId, startedAt, "The delivering session is no longer available, so the rework message was not sent.");
   }
 
   private async current(taskId: string, startedAt: string) {
@@ -856,6 +1304,8 @@ export class AutoReviewService {
     linked: readonly LinkedRepo[],
     diffFiles: ReadonlySet<string>,
     paseo: PaseoApi,
+    signal?: AbortSignal,
+    previousFiles?: ReadonlyMap<string, string>,
   ) {
     const now = await this.current(delivery.taskId, startedAt);
     if (!now) return;
@@ -894,12 +1344,14 @@ export class AutoReviewService {
       checks: judged.map((i) => {
         const quote = guard?.words.get(i.id);
         const prior = incremental ? before.get(i.id) : undefined;
+        const dispute = task.disputes?.find((d) => d.id === i.id);
         return {
           id: i.id,
           kind: i.kind as JudgedCheck["kind"],
           text: text(i),
           ...(quote ? { quote } : {}),
-          ...(prior ? { previous: { state: prior.state, ...(prior.detail ? { detail: prior.detail } : {}) } } : {}),
+          ...(prior ? { previous: { state: prior.state, ...(prior.severity ? { severity: prior.severity } : {}), ...(prior.detail ? { detail: prior.detail } : {}) } } : {}),
+          ...(dispute ? { dispute: { reason: dispute.reason, round: dispute.round, ...(dispute.finding ? { finding: dispute.finding } : {}) } } : {}),
         };
       }),
       ...(ids.includes(GOAL_ID) ? { conversation: this.deps.conversation ? await this.deps.conversation(task, paseo).catch(() => null) : null } : {}),
@@ -907,7 +1359,9 @@ export class AutoReviewService {
       acceptance: board.workpads.find((w) => w.taskId === task.id)?.acceptance ?? [],
       deliveryNote: deliveryEvent?.note ?? "",
       outputs: board.artifacts.filter((a) => a.taskId === task.id && a.role === "output").map((a) => a.target),
-      commands: now.items.filter((r) => r.kind === "command").map((r) => `${r.name}: ${r.state}${r.gating ? "" : " (observing)"}`),
+      commands: now.items
+        .filter((r) => r.kind === "command")
+        .map((r) => `${r.name}: ${r.state}${r.flaky ? " (failed once, passed when run again)" : ""}${r.gating ? "" : now.shared ? " (ran in a shared directory; does not decide)" : " (observing)"}`),
       diff: linked.length
         ? await linkedReviewDiff(linked, { since: incremental ? previous!.fingerprint.repos : undefined, baseRef: task.baseRef }, this.git)
         : await (this.deps.diff ?? ((d: string, since?: string, baseRef?: string) => reviewDiff(d, { since, baseRef }, this.git)))(
@@ -921,16 +1375,45 @@ export class AutoReviewService {
     };
     const running = await deliveringBackgroundWork(paseo, delivery.agentId);
     if (running) input.backgroundWork = running;
+    // Rework round (§3.6): what this round changed, for the reviewer and the regression backstop.
+    const changedNow = new Set<string>();
+    if (incremental) {
+      const parts = linked.length
+        ? await Promise.all(
+            linked.map((r) =>
+              previous!.fingerprint.repos?.[r.name]
+                ? pathsChangedSince(r.directory, previous!.fingerprint.repos[r.name]!, this.git, `${r.name}/`)
+                : // Linked after the previous review: its whole change is this round's, from the uncut path list.
+                  new Set([...diffFiles].filter((p) => p.startsWith(`${r.name}/`))),
+            ),
+          )
+        : [await pathsChangedSince(where.directory, previous!.fingerprint.sha!, this.git)];
+      // The shown diff too, in case git could not list them.
+      const candidates = [...parts.flatMap((x) => [...x]), ...diffPaths(input.diff)];
+      // A file that was already changed at the previous delivery and is unchanged since is not this round's (§3.6):
+      // compare with the previous review's per-file snapshot; without one, every path counts.
+      for (const p of previousFiles ? await changedFrom(where.directory, previousFiles, candidates) : candidates) changedNow.add(p);
+      // Only a snapshot tells the reviewer more than the diff already does.
+      if (previousFiles) {
+        input.changedThisRound = [...changedNow].sort().slice(0, 200);
+        input.changedThisRoundTotal = changedNow.size;
+      }
+      // Tell the reviewer, check by check, whether it may leave one out (same rule as a missing verdict below); a check with no
+      // previous result (a guideline that came into scope since) is required.
+      input.checks = input.checks.map((c) => ({ ...c, verdict: mayOmit(before.get(c.id), !!c.dispute, changedNow) ? ("optional" as const) : ("required" as const) }));
+    }
     const started = this.clock();
     let result: Awaited<ReturnType<LlmReview>>;
     try {
-      result = await this.deps.llm(input, paseo);
+      result = await this.deps.llm(input, paseo, signal);
     } catch (e) {
+      if (signal?.aborted) return;
       const reason = `The review session failed: ${e instanceof Error ? e.message : String(e)}`.slice(0, autoReviewLimits.reason);
       await this.updateItems(delivery.taskId, startedAt, ids, { state: "unavailable", reason });
       return;
     }
     const ms = Math.max(0, Math.round(this.clock() - started));
+    const cardItems = new Map((guard?.items || []).map((i) => [i.id, i]));
     // B1: a cited file outside the diff counts when it exists in the repository (a missing entry, say).
     const exists = this.deps.exists ?? fileExists;
     const verdicts = new Map<string, LlmVerdict & { file?: string }>();
@@ -950,22 +1433,84 @@ export class AutoReviewService {
           if (!ids.includes(r.id)) return r;
           const v = verdicts.get(r.id);
           if (!v) {
-            // Round ≥ 2 re-checks only what failed; a check that passed before and was not judged again keeps its pass.
+            // Round ≥ 2 re-checks only what failed; a check that passed before and was not judged again keeps its pass, and
+            // one that was only minor keeps that minor result (§3.6), unless it is still disputed: a disputed check always
+            // needs a verdict of its own (§6.3 step 2, E1).
             const prior = incremental ? before.get(r.id) : undefined;
-            if (prior && itemPassed(prior)) return { ...r, state: prior.state, ms, ...(prior.detail ? { detail: prior.detail } : {}), reason: "Passed in the previous round; not judged again." };
+            if (mayOmit(prior, !!r.disputeReason, changedNow) && prior && itemPassed(prior)) return { ...r, state: prior.state, ms, ...(prior.detail ? { detail: prior.detail } : {}), reason: "Passed in the previous round; not judged again." };
+            // Only when this round did not change the file it cited: an affected check needs its own verdict.
+            if (mayOmit(prior, !!r.disputeReason, changedNow) && prior) {
+              const { reason: _old, severity: _oldSeverity, file: _oldFile, line: _oldLine, quote: _oldQuote, detail: _oldDetail, ...base } = r;
+              return {
+                ...base,
+                state: prior.state,
+                severity: "minor" as const,
+                ms,
+                ...(prior.detail ? { detail: prior.detail } : {}),
+                ...(prior.file ? { file: prior.file } : {}),
+                ...(prior.line ? { line: prior.line } : {}),
+                ...(prior.quote ? { quote: prior.quote } : {}),
+                reason: "Minor in the previous round; not judged again.",
+              };
+            }
             return { ...r, state: "unavailable" as const, ms, reason: "The review session gave no verdict for this check." };
           }
-          const quoteSources = [task.title, task.description, ...(input.conversation ?? []), guard?.words.get(r.id)];
+          // An answer in a question tool counts by the user's answer only; the agent's question is context (§4.2, E2).
+          const quoteSources = [task.title, task.description, ...(input.conversation ?? []).map(userWords), guard?.words.get(r.id)];
           const evidence = v.verdict !== "fail" || hasEvidence(v, diffFiles, existing, quoteSources);
+          // needs_user needs no evidence, but must say what the person has to do (§3.6).
+          const asks = v.verdict === "needs_user" && !!v.detail.trim();
+          const state: ReviewItem["state"] =
+            v.verdict === "pass" ? "passed" : v.verdict === "fail" && evidence ? "failed" : asks ? "needs_user" : "na";
+          const reason = v.verdict === "fail" && !evidence ? "no evidence" : v.verdict === "needs_user" && !asks ? "no detail" : undefined;
+          let severity = state === "failed" || state === "needs_user" ? v.severity : undefined;
+          let gating = r.gating;
+          let why = reason;
+          const prior = incremental ? before.get(r.id) : undefined;
+          // A rework round re-checks what failed and looks for regressions (§3.6): a fail of what passed before, or of what
+          // was only a minor finding (it did not decide either), must cite a file this round changed.
+          const settled = !!prior && (itemPassed(prior) || minorResult(prior));
+          if (state === "failed" && severity !== "minor" && settled && !(v.file && changedNow.has(v.file))) {
+            severity = "minor";
+            why = notThisRoundReason;
+          }
+          // A check that failed before and now fails for something new, in a file this round did not change, is not this
+          // round's either, in the earlier fail's file too (§3.6, user decision 2026-11-27). Without an earlier file, or
+          // for the same finding, it keeps its severity: an unfixed problem must not pass by being worded differently.
+          const finding = demotionFinding({ detail: v.detail, file: v.file, line: v.line });
+          if (
+            state === "failed" &&
+            severity !== "minor" &&
+            prior?.state === "failed" &&
+            !isMinor(prior) &&
+            prior.file &&
+            v.file &&
+            !changedNow.has(v.file) &&
+            !nearPlace(prior, v) &&
+            !sameFinding(demotionFinding(prior), finding)
+          ) {
+            severity = "minor";
+            why = notThisRoundReason;
+          }
+          // A card item failing a third time in a row, each time for something else, stops deciding the review (§3.6).
+          const card = r.kind === "item" ? cardItems.get(r.id) : undefined;
+          if (card && gating && state === "failed" && severity !== "minor" && shouldDemote(card.fails || [], demotionFinding({ detail: v.detail, file: v.file, line: v.line }))) {
+            gating = false;
+            why = demotedReason;
+          }
+          const { reason: _old, severity: _oldSeverity, ...base } = r;
           return {
-            ...r,
-            state: v.verdict === "pass" ? ("passed" as const) : v.verdict === "fail" && evidence ? ("failed" as const) : ("na" as const),
+            ...base,
+            ...(r.reason === demotedReason ? { reason: r.reason } : {}),
+            gating,
+            state,
+            ...(severity ? { severity } : {}),
             ms,
             detail: v.detail.slice(0, autoReviewLimits.detail),
             ...(v.file ? { file: v.file.slice(0, 300) } : {}),
             ...(v.line ? { line: v.line } : {}),
             ...(v.quote ? { quote: clip(v.quote, 300) } : {}),
-            ...(!evidence ? { reason: "no evidence" } : {}),
+            ...(why ? { reason: why } : {}),
           };
         }),
       };
@@ -984,68 +1529,103 @@ export class AutoReviewService {
     });
   }
 
+  /** The delivery's content or the workpad changed since the review started (§3.2, §3.6). */
+  private changedSince(b: Board, t: Task, r: NonNullable<Task["review"]>, after: Measured) {
+    const pad = b.workpads.find((w) => w.taskId === t.id);
+    if ((pad?.revision ?? 0) !== r.fingerprint.workpadRevision) return true;
+    if (r.fingerprint.content !== undefined) return after.content !== r.fingerprint.content;
+    if (after.head === undefined) return false;
+    return (after.head?.sha || undefined) !== r.fingerprint.sha || !!after.head?.dirty !== r.fingerprint.dirty;
+  }
+
   /**
-   * Writes the result; a card that changed meanwhile drops it (§3.2 Cancelled). Returns the finished review (null when
-   * cancelled or gone) and whether rework goes out.
+   * Writes the result (§3.2): a changed delivery drops it (Cancelled); a card A1 took out of In review holds it
+   * ("held"); otherwise the verdict applies. Returns the finished review and whether rework goes out, else null.
    */
-  private async finish(taskId: string, startedAt: string, after: GitHead | null | undefined) {
-    return this.store.transaction<{ task: Task; review: NonNullable<Task["review"]>; rework: boolean } | null>((b) => {
+  private async finish(taskId: string, startedAt: string, after: Measured) {
+    return this.store.transaction<Outcome | "held" | null>((b) => {
       const t = b.tasks.find((x) => x.id === taskId);
       const project = t && b.projects.find((p) => p.id === t.projectId);
       const r = t?.review;
       if (!t || !project || !r || r.startedAt !== startedAt || r.state !== "running") return { value: null, changed: false };
       const finishedAt = this.now();
-      const pad = b.workpads.find((w) => w.taskId === t.id);
-      const changed =
-        t.archivedAt ||
-        t.status !== "in_review" ||
-        t.revision !== r.fingerprint.taskRevision ||
-        (pad?.revision ?? 0) !== r.fingerprint.workpadRevision ||
-        (after !== undefined && ((after?.sha || undefined) !== r.fingerprint.sha || !!after?.dirty !== r.fingerprint.dirty));
-      // Each item's result and kind go with the event, for Insights (§6.4, §7.5).
-      const event = (note: string) =>
-        this.store.event(b, { taskId: t.id, actor: "system", action: reviewFinishedAction, agentId: r.trigger.agentId, note, results: r.items.map((x) => ({ id: x.id, state: x.state, kind: x.kind, ...(x.gating ? {} : { gating: false as const }) })) });
-      if (changed) {
+      if (t.archivedAt || this.changedSince(b, t, r, after)) {
         t.review = { ...r, state: "cancelled", reason: "The card, its workpad or its code changed during the review.", finishedAt };
         // No results: a cancelled review judged nothing.
         this.store.event(b, { taskId: t.id, actor: "system", action: reviewFinishedAction, agentId: r.trigger.agentId, note: "Auto review cancelled: the card changed during the review" });
         return { value: null, changed: true };
       }
-      const verdict = reviewVerdict(r.items);
-      const done = (review: NonNullable<Task["review"]>, rework = false) => ({ value: { task: { ...t, review }, review, rework }, changed: true });
-      if (verdict === "passed") {
-        t.review = { ...r, state: "passed", finishedAt };
-        const n = r.items.filter((x) => x.gating).length;
-        event(`Auto review passed (${n} check${n === 1 ? "" : "s"})`);
-        return done(t.review);
+      // A person's move stops the review at once (store); what is left is A1: a message in the card's session.
+      if (t.status !== "in_review") {
+        t.review = { ...r, state: "cancelled", held: true, reason: "The card left In review during the review.", finishedAt };
+        this.store.event(b, { taskId: t.id, actor: "system", action: reviewFinishedAction, agentId: r.trigger.agentId, note: "Auto review held: the card left In review during the review" });
+        return { value: "held", changed: true };
       }
-      if (verdict === "unavailable") {
-        const unavailable = r.items.find((x) => x.gating && (x.state === "unavailable" || x.state === "queued" || x.state === "running"))!;
-        const reason = `${unavailable.kind === "goal" ? GOAL_NAME : unavailable.name}: ${unavailable.reason || "could not run"}`.slice(0, autoReviewLimits.reason);
-        t.review = { ...r, state: "unavailable", reason, finishedAt };
-        event(`Auto review unavailable: ${reason}`);
-        return done(t.review);
-      }
-      const findings = failureSummary(r);
-      const move = (to: Task["status"], rule: string, note: string) => {
-        t.status = to;
-        t.revision++;
-        t.updatedAt = finishedAt;
-        this.store.event(b, { taskId: t.id, actor: "system", action: "status_changed", agentId: r.trigger.agentId, rule, from: "in_review", to, note });
-      };
-      // Status first, then the message (§3.2): the rework turn then starts on a work stage, so A1 leaves it alone.
-      const stage = r.round - 1 < r.maxRounds ? reworkStage(b.events, t, project, r.trigger.from) : null;
-      if (stage) {
-        t.review = { ...r, state: "rework", finishedAt };
-        event(`Auto review failed: ${findings}`);
-        move(stage, reworkRule, `Auto review failed; back to rework (${r.round}/${r.maxRounds})`);
-        return done(t.review, true);
-      }
-      t.review = { ...r, state: "failed", finishedAt };
-      event(`Auto review failed: ${findings}`);
-      if (laneEnabled(project, "blocked")) move("blocked", reviewFailedRule, `Auto review failed after ${r.round - 1} rework round${r.round - 1 === 1 ? "" : "s"}`);
-      return done(t.review);
+      return this.conclude(b, t, project, r, finishedAt);
     });
+  }
+
+  /** Applies the verdict of a review whose result stands (§3.2, §3.3, §4.5), in the caller's write. */
+  private conclude(b: Board, t: Task, project: Project, r: NonNullable<Task["review"]>, finishedAt: string): { value: Outcome; changed: true } {
+    // A disputed finding that failed again decisively (judged with the dispute, or a command on new code) ends that dispute (§6.1, E1).
+    if (t.disputes?.length) {
+      const kept = t.disputes.filter((d) => !r.items.some((i) => i.id === d.id && i.state === "failed" && decisive(i)));
+      if (kept.length !== t.disputes.length) {
+        if (kept.length) t.disputes = kept;
+        else delete t.disputes;
+      }
+    }
+    // Each item's result and kind go with the event, for Insights (§6.4, §7.5).
+    const event = (note: string) =>
+      this.store.event(b, {
+        taskId: t.id,
+        actor: "system",
+        action: reviewFinishedAction,
+        agentId: r.trigger.agentId,
+        note,
+        results: r.items.map((x) => ({ id: x.id, state: x.state, kind: x.kind, ...(x.gating ? {} : { gating: false as const }), ...((x.state === "failed" || x.state === "needs_user") && isMinor(x) ? { severity: "minor" as const } : {}) })),
+      });
+    const verdict = reviewVerdict(r.items);
+    const done = (review: NonNullable<Task["review"]>, rework = false) => ({ value: { task: { ...t, review }, review, rework }, changed: true as const });
+    if (verdict === "passed") {
+      t.review = { ...r, state: "passed", finishedAt };
+      const n = r.items.filter((x) => x.gating).length;
+      event(`Auto review passed (${n} check${n === 1 ? "" : "s"})`);
+      return done(t.review);
+    }
+    if (verdict === "unavailable") {
+      const unavailable = r.items.find((x) => x.gating && (x.state === "unavailable" || x.state === "queued" || x.state === "running"))!;
+      const reason = `${unavailable.kind === "goal" ? GOAL_NAME : unavailable.name}: ${unavailable.reason || "could not run"}`.slice(0, autoReviewLimits.reason);
+      t.review = { ...r, state: "unavailable", reason, finishedAt };
+      event(`Auto review unavailable: ${reason}`);
+      return done(t.review);
+    }
+    if (verdict === "needs_user") {
+      // Only a person can do it (§3.6): no rework, the card stays in In review and Attention says what to do.
+      const reason = needsUserReason(r.items);
+      t.review = { ...r, state: "needs_user", reason, finishedAt };
+      event(`Auto review needs you: ${reason}`);
+      return done(t.review);
+    }
+    const findings = failureSummary(r);
+    const move = (to: Task["status"], rule: string, note: string) => {
+      t.status = to;
+      t.revision++;
+      t.updatedAt = finishedAt;
+      this.store.event(b, { taskId: t.id, actor: "system", action: "status_changed", agentId: r.trigger.agentId, rule, from: "in_review", to, note });
+    };
+    // Status first, then the message (§3.2): the rework turn then starts on a work stage, so A1 leaves it alone.
+    const stage = r.round - 1 < r.maxRounds ? reworkStage(b.events, t, project, r.trigger.from) : null;
+    if (stage) {
+      t.review = { ...r, state: "rework", finishedAt };
+      event(`Auto review failed: ${findings}`);
+      move(stage, reworkRule, `Auto review failed; back to rework (${r.round}/${r.maxRounds})`);
+      return done(t.review, true);
+    }
+    t.review = { ...r, state: "failed", finishedAt };
+    event(`Auto review failed: ${findings}`);
+    if (laneEnabled(project, "blocked")) move("blocked", reviewFailedRule, `Auto review failed after ${r.round - 1} rework round${r.round - 1 === 1 ? "" : "s"}`);
+    return done(t.review);
   }
 
   private markUnavailable(taskId: string, startedAt: string, reason: string) {

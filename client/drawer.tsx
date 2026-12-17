@@ -58,6 +58,7 @@ import { currentWrapup } from "../shared/wrapup-state";
 import { useComposer } from "./composer";
 import { eventPoint, menuHandlers, useMenuOpener, type MenuEntry, type Point } from "./context-menu";
 import { openNativeSession } from "./session-state";
+import { copyIdEntries } from "./session-copy";
 import { cardQuestions } from "../shared/progress";
 import { PendingRequests } from "./session-question";
 import { pendingRequests, type PendingRequest, type PermissionReply } from "../shared/permission-question";
@@ -554,6 +555,7 @@ function TaskDrawerView({
               void perform(() => configure({ taskId: task.id, agentId: a.id, stop: true }), t("Session stopped")),
           }]
         : []),
+      ...copyIdEntries(a, toast),
       ...(!a.archivedAt
         ? [
             { kind: "separator" as const, id: "s1" },
@@ -1342,6 +1344,7 @@ const activityText: Record<string, string> = localizedLabels({
   idea_removed: msg("Removed the idea"),
   review_started: msg("Started the auto review"),
   review_finished: msg("Finished the auto review"),
+  review_skipped: msg("Skipped the auto review"),
   "agent.turn_started": msg("Started a turn"),
   "agent.turn_ended": msg("Finished a turn"),
 });

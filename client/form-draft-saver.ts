@@ -247,13 +247,18 @@ const keepSaved = new Set(["operationId"]);
  * selection is the one the form shows): the images added after the failed
  * load are all kept, and saved images that no longer fit are left out and
  * counted in `leftOut`, so the form can say so.
+ *
+ * With `promptImageLimit` (New task) the instruction images (ids in the
+ * `promptImages` field) are merged within that limit and counted in
+ * `leftOutPrompt`; the other images (description) within `imageLimit`.
  */
 export function mergeAfterFailedLoad(
   loaded: { fields: FormDraftFields; images: DraftSnapshot["images"] } | null,
   typed: DraftSnapshot | null,
   base: DraftSnapshot | null,
   imageLimit = Number.POSITIVE_INFINITY,
-): (DraftSnapshot & { leftOut?: number }) | null {
+  promptImageLimit?: number,
+): (DraftSnapshot & { leftOut?: number; leftOutPrompt?: number }) | null {
   if (!typed) return null;
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
   const changed = Object.keys(typed.fields).filter((name) => !same(typed.fields[name], base?.fields[name]));
@@ -274,9 +279,35 @@ export function mergeAfterFailedLoad(
     } else fields[name] = value;
   }
   const ids = new Set(loaded.images.map((i) => i.id));
-  const fresh = added.filter((i) => !ids.has(i.id)).slice(0, imageLimit);
-  const room = Math.max(0, imageLimit - fresh.length);
-  const images = [...loaded.images.slice(0, room), ...fresh];
-  const leftOut = loaded.images.length - Math.min(room, loaded.images.length);
-  return leftOut > 0 ? { fields, images, leftOut } : { fields, images };
+  const fresh = added.filter((i) => !ids.has(i.id));
+  // The newly added images are all kept; saved ones fill the room that is left.
+  const join = (saved: DraftSnapshot["images"], added: DraftSnapshot["images"], limit: number) => {
+    const kept = added.slice(0, limit);
+    const room = Math.max(0, limit - kept.length);
+    return { images: [...saved.slice(0, room), ...kept], leftOut: saved.length - Math.min(room, saved.length) };
+  };
+  if (promptImageLimit === undefined) {
+    const { images, leftOut } = join(loaded.images, fresh, imageLimit);
+    return leftOut > 0 ? { fields, images, leftOut } : { fields, images };
+  }
+  const prompt = new Set(Array.isArray(fields.promptImages) ? fields.promptImages : []);
+  const isPrompt = (i: { id: string }) => prompt.has(i.id);
+  const other = join(loaded.images.filter((i) => !isPrompt(i)), fresh.filter((i) => !isPrompt(i)), imageLimit);
+  const first = join(loaded.images.filter(isPrompt), fresh.filter(isPrompt), promptImageLimit);
+  fields.promptImages = first.images.map((i) => i.id);
+  return {
+    fields,
+    images: [...other.images, ...first.images],
+    ...(other.leftOut > 0 ? { leftOut: other.leftOut } : {}),
+    ...(first.leftOut > 0 ? { leftOutPrompt: first.leftOut } : {}),
+  };
+}
+
+/**
+ * New task keeps its instruction images in the same draft list as its
+ * description images; the `promptImages` field names the instruction ones.
+ */
+export function splitDraftImages<T extends { id: string }>(images: readonly T[], promptIds: readonly string[] | undefined) {
+  const prompt = new Set(promptIds || []);
+  return { description: images.filter((i) => !prompt.has(i.id)), prompt: images.filter((i) => prompt.has(i.id)) };
 }

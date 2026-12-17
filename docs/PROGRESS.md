@@ -6,6 +6,31 @@
 
 # Implementation progress
 
+## New task instruction images (card "first Instruction无法插入图片") — 2026-12-02
+
+- Report: New task's Instruction field took no images (on 2026-11-13 they had been merged into the description). User decision 2026-12-02: bring them back beside the description images. Spec: [CARD-IMAGES-SPEC](CARD-IMAGES-SPEC.md) §4.2, [FORM-DRAFTS-SPEC](FORM-DRAFTS-SPEC.md) §2.1, [SESSION-PANE-SPEC](SESSION-PANE-SPEC.md) §6.
+- Code: `client/forms.tsx` wraps the Instruction field in `ImageAttachments` (web: paste, drop, **Add images**, at most 4); they go with the first session's message (`launchKanbanSession` `images` + `clientMessageId`, `rememberSentImages`) and are not stored on the card. Drafts keep them in the same image list with a `promptImages` id list (`splitDraftImages` in `client/form-draft-saver.ts`); `formDraftImageLimit` is now `cardImageLimit + maxImages`.
+- Auto review round 1: a merge after a failed load used one total limit, so 4 saved + 1 new instruction image kept 5 and the form dropped the new one silently. `mergeAfterFailedLoad` now takes New task's instruction limit and merges each field within its own limit (new images first), and `DraftNotice` names the field (2 new strings, all catalogs).
+- Test: `client/form-draft-saver.test.ts` split test and per-field merge test. Onboarding: no change (the tour and tips do not mention first-message images). Telemetry: no field.
+
+## Memory card limit counts new memories only (card "单个任务记忆条数上限优化") — 2026-11-27
+
+- Problem: `MEMORY_LIMIT` counted every note a card had written, so a `supersedes` correction spent a slot and the note it replaced kept one too. Two SQE cards hit the limit with 3 active notes; one Flowly card spent 4 slots on a single note it corrected 3 times.
+- User decision: the 5-per-card limit counts only new notes (no `supersedes`), archived, displaced or dismissed ones included; corrections never count and get no separate cap. Spec: [GUARDRAILS-SPEC](GUARDRAILS-SPEC.md) §3.4, §0.2, §4.4; [PROJECT-MEMORY-SPEC](PROJECT-MEMORY-SPEC.md) §3.3 marked as superseded, §4.1 `MEMORY_LIMIT`.
+- Code: `checkProposal` (`server/memory.ts`), `memoryLimits.newPerTask` (`shared/memory.ts`, was `openPerTask`; the unused `activePerProject`, `warnAt`, `candidatesPerProject`, `closedPerProject` removed, the live limits are in `guardrailLimits`), `flowly_remember` description and the `MEMORY_LIMIT` message.
+- Auto review rounds 1–2 asked for a per-card counter that survives archive pruning (a full card could correct its notes ~300 times to push an archived new one out, then add a sixth). User decision: not added; the boundary is recorded in GUARDRAILS-SPEC §3.4 and the finding disputed.
+- Test: `server/memory.test.ts` "the card limit counts new memories only". Onboarding and telemetry: no change (no new UI or switch).
+
+## Auto review P0 fixes after the evaluation (card "Auto review P0：争议只针对一条意见、评审读取问答、共享目录里命令不参与判定") — 2026-11-26
+
+- Source: evaluation report `docs/verification/auto-review-eval-2026-11-26/REPORT.md` §4.1–4.3, §5 P0 (untracked in the main checkout, not in this change).
+- Spec: [GUARDRAILS-SPEC](GUARDRAILS-SPEC.md) §0.4 (E1–E3, E1 replaces B7's "recorded as disputed"), §6.1, §6.3, §6.4, §6.6; [AUTO-REVIEW-SPEC](AUTO-REVIEW-SPEC.md) §4.2, §4.3, §4.4.
+- Disputes (E1): a dispute now keeps the commit (`sha`) and the finding; a disputed judged check is judged again with the finding and the agent's reason and is told not to repeat it without new evidence; a disputed command is skipped only at the same sha; a disputed item that fails again ends its dispute (`finish`). `disputedFindings` (`server/agent-service.ts`), `findingText` (`shared/auto-review.ts`), `reviewPrompt` (`server/review-session.ts`).
+- Question-tool answers (E2): `readConversation` adds `questionAnswers` (`shared/memory.ts`) results as `{ ask, answer }` entries (`ConversationEntry`, shown to the reviewer as `Answered the agent's question: "<q>" → <a>`) in time order with the user's messages; a Codex async answers message stays the user's whole message (round 6 below).
+- Commands (E3): in a shared directory (`review.shared`) every command is `gating: false` (shown as observing, never sends back, the review session still runs and is told not to fail for them); a deciding command that fails runs once more when HEAD is still the review's sha, and a pass then is `passed` + `flaky` (first output kept as `tail`; drawer label "flaky"). `caught` counts only failures that were gating.
+- Auto review rework 2/4 on this card: a dispute now skips a command only when that command decides (in a shared directory it always runs and shows its result), and only a deciding failure ends a dispute; for a question-tool answer only the user's answer counts as a quote source, the agent's question stays as context. Rework 3/4: the answer is checked from its own field (`userWords`), not cut out of the rendered line, so an answer that contains "→" is quoted whole. Rework 4/4: a Codex async answers message (`questionAnswers`, `shared/memory.ts`) is read as a one-line title followed by the whole answer, which may span lines (before, only the last line was the answer and the user's earlier lines were taken as the question); this also fixes the memory `answer` clue ([PROJECT-MEMORY-SPEC](PROJECT-MEMORY-SPEC.md) §4.0). Round 5 (after the card went to Blocked): reading the question text from the earlier `request_user_input_async` call is not possible, since Paseo projects that call to the same plain text (`@getpaseo/server` `providers/codex/async-questions.js`); user decision: split a Codex answers message only when every block is one title line and one answer line, otherwise keep it as the user's whole message (review conversation and memory `message` clue). Round 6 (rework 1/4 after resuming): that blind spot (a blank line followed by exactly two lines of answer) was confirmed by the review, so the review conversation now never splits a Codex answers message (`readConversation` reads only tool calls through `questionAnswers`); the whole message is the user's and every line of it is a quote source. Memory keeps the one-line-title/one-line-answer split for its `answer` clue and accepts that blind spot. Round 7 (rework 1/4 again): the reviewer pointed at Paseo's permission hook, which does carry the questions as asked (`agent.permission.before`, `request.input.questions`, id `permission-<callId>`; the earlier "not possible" only held for the timeline). The hook now keeps the titles in memory by session and call id (`AsyncQuestionTitles`, `server/async-questions.ts`), and `readConversation` splits an answers message exactly by them (`splitCodexAnswers`, `shared/memory.ts`), the call seen before it in the same session first; without them the message stays whole. Not persisted: after a plugin reload or daemon restart, questions asked before it stay whole. Round 8 (rework 1/4 again): matching by titles picked the wrong call when a session asked two questions and then one with the same title as the first. The answers now come from the resolution of the request actually answered (`agent.permission.after`, same request id, `updatedInput.answers`); `AsyncQuestionTitles.resolved` rebuilds the message Paseo sends (`codexAnswersMessage`) and `readConversation` reads a message as that call's answers only when it is the same text. `splitCodexAnswers` is gone. Round 9: two answered calls can build the same message text (a later single question whose multi-line answer reads like the earlier call's next question and answer), and the newest match then took both; `answeredCalls` now pairs messages with calls in answer order, from the newest message back, each call once. Round 10 (rework 2/4): after a rewind removed the later call, its recorded answer still took the earlier message; only calls whose own `request_user_input_async` tool call (same call id) is in the timeline read now take part in the pairing. Round 11 (rework 3/4): a rewind can remove an answer and keep its question, and the read window can cut off one question and keep both answers; in both the order alone paired a message with the wrong call. Messages of one text are now paired only when the calls of that text still in the timeline are exactly as many; with a partial read (`hasOlder`), a call outside the window blocks the pairing; otherwise every message of that text stays whole. Round 12 (rework 4/4): a call answered before a plugin reload is unknown to the hooks, so a later call with the same text took its message after a rewind removed the later answer. A message is now paired only when its call was asked before it and no call with an unknown outcome (not open, answered or closed in the hooks; `AsyncQuestionTitles.session`) comes before it; a partial read pages back to the session start (up to 2000 entries) to see every call, and pairs nothing when it cannot. Round 13 (Luna's independent check of 3e4c300, then the user's request): a message is paired only when its timeline time is within 60 s of the hook seeing its call's answer (`answerMessageWindowMs`; Paseo sends it at that moment, `respondToAsyncQuestion` steers or starts a turn), so the same text typed by hand after a rewind stays whole; the text is compared exactly (no trim); paging back continues while `hasOlder` is not false (a missing one no longer skips paging); the spec now says the limits count per state and that paging reads up to 2000 entries beyond the 200-entry tail. Round 14 (rework 1/4): the time window alone still paired the same text sent again within a minute after a rewind removed the real answer. The hook now also reads the session's timeline `epoch` right after each answer (`AsyncQuestionTitles.answeredIn`); a rewind rebuilds the timeline with a new epoch (`forceHydrateTimelineFromLegacyProviderHistory`), so a message is paired only when the review reads the same epoch, and every answers message answered before a rewind stays whole. Round 15 (rework 2/4): the epoch read after the answer could already be a rewind's. The epoch is now read when the question is asked (`agent.permission.before`, `askedIn`, kept only while the question is open) with the time that read finished; a message is paired only when the review reads that same epoch and the read finished before the message, so no rewind can have come between the message and the review. Round 16 (rework 3/4): the review pointed at a read issued when the question is asked that only finishes after the user has answered and rewound; Paseo gives no moment that proves the read came before the answer was written. User decision 2026-11-27: not guarded (a read takes milliseconds, answering takes seconds; the cost is a mislabelled quote source), recorded in AUTO-REVIEW-SPEC §4.2, and the finding is disputed. No code change. PR #128 CodeRabbit review: a rerun that times out or cannot start no longer replaces the first failure (it stays `failed` and sends the card back); paging back counts every entry read, items or not, asks only for what is left of the 2000 and pairs nothing past it; a command dispute also records the command's `argv`, so a command the user edited runs again at the same commit (user decision 2026-11-27); the spec now says the 12 000-character total counts whole rendered lines, questions included, and that only a `failed` or `unavailable` deciding command keeps the review session from running. Not changed, by user decision: judging disputes from the opening transaction's snapshot (a race between the first read and the review start).
+- Tool and skill text for `disputes` updated (the review still judges the check). No tour copy, tip or telemetry field: no new switch or entry point; one new UI string ("flaky") in every catalog.
+
 ## Notion page connector — 2026-11-25
 
 - Added Notion as the eighth read-only provider family (`CONNECTORS-SPEC §16`). Each connection binds a Notion internal integration secret held only by the daemon (`https://api.notion.com`, `Notion-Version: 2022-06-28`).
@@ -1485,3 +1510,82 @@ Phase 2 spec: [PHASE-02-SPEC.md](PHASE-02-SPEC.md). Three current-card tools; au
 - 修复（[UI-UX-SPEC §5](UI-UX-SPEC.md#5-phone-and-narrow-layouts)）：iOS/Android 上未获得焦点、可编辑的多行 `Field` 上盖一层透明 `Pressable`：拖动落在它上面时由弹层滚动，轻点则让输入框获得焦点；获得焦点后遮罩移除，点按放光标、选择文字照常。Web 不变。
 - 取舍：轻点获得焦点时光标不在点按位置，需再点一次定位；编辑中在输入框上拖动不滚动弹层（点框外结束编辑后恢复）。
 - 无新 UI/设置/核心动作，不需要 tour、tip、遥测字段。
+
+## 2026-11-26 Auto review 收敛（卡片 a333fd46）
+
+- 依据评估报告 `docs/verification/auto-review-eval-2026-11-26/REPORT.md` §4.4–4.7、§5 P1。规格先改：AUTO-REVIEW-SPEC §3.1–3.3、新 §3.6、§4.4–4.5、§8.2、§9、D20–D24、§13.4；GUARDRAILS-SPEC §3.3、§6.3–6.6；ONBOARDING-SPEC 提示表。
+- 实现：
+  - 严重程度（blocker、major、minor）：只有决定性的不通过才退回。
+  - 返工轮做回归兜底：上一轮通过的项判不通过时，引用的文件不在本轮 diff 里就降为 minor。
+  - 新增 `needs_user`：评审状态 Needs you，进 Attention 并排在前面，加了一次性提示 `review-needs-you`。
+  - 轮次只在人发消息开始回合（`byUser`）或人改状态时重置，后台唤醒的回合不算；轮次取决于还没记下结束的回合时，最多等 15 秒。
+  - 每卡上限 10 次（`task.reviewCount`，卡进 Done 或 Cancelled 时清零），到上限后不通过直接按 R2 处理。
+  - 卡片项降级：连续 3 次不通过且每次意见都不同时，记 `CardItem.fails` 和 `observing`，不再参与判定。
+  - 指纹按内容算：`fingerprint.content` 是本次改动路径的内容摘要，task revision 不再参与。
+  - 人把卡移出 In review 或归档时，同一次写入里把评审记为 Cancelled，提交后结束命令进程组和评审 session 的等待（`BoardStore.onReviewStop`）。
+  - A1 让卡离开 In review 时结果挂起（`held`）；A1r 还原且内容没变时按挂起的结果走（`AutoReviewService.restored`）。
+- 遥测：不加字段。needs_user 是评审的一种结果，不是新开关，也不是值得单独计数的核心动作。导览：不改导览页，只加一条一次性提示。
+- 检查：`npm run typecheck` 退出码 0；`npm test` 172 个文件通过、1 个跳过，测试 1612 通过、6 跳过。
+- Tinylink 实机验证（`docs/verification/auto-review-convergence-2026-11-26/REPORT.md`）：
+  - needs_user：卡片留在 In review，Attention 写明要人做什么。
+  - A1 期间评审跑完，结果挂起；A1r 后结果原样生效。
+  - 人挪卡后 346 ms 内评审停止。
+  - 测试资源已清理。
+  - 未做：紧凑布局、手机、独立验证。
+- PR #127 CodeRabbit 首轮修复：
+  - Needs you 只在人发消息开始的回合结束（`byUser: true`）、人改状态或 Rerun 时消除，后台唤醒的回合不消除。
+  - 返工轮的回归兜底改用 git 列出的全部改动路径（`pathsChangedSince`，不受 diff 64 KiB 截断影响）。
+  - Git 加引号的路径（中文、制表符）在 diff 头和 numstat 里正确还原。
+  - 已经停止的评审不再起命令；摘要等待被停止时不留未处理的 rejection。
+  - 返工消息没能发出时退回总上限计数；`minor` 的不通过不计抓到；未解决的上一轮问题保持原 severity；归档清除挂起。
+  - 第二轮：返工轮把上一轮的 severity 一并交给评审；numstat 路径只解码一次（文件名本身带引号时不再被剥掉）。
+  - 第三轮：交付所在回合的结束晚于评审记下时不再消除 Needs you（只认评审结束后开始的回合）；引号路径里的 BMP 外字符（emoji）能解码；Rerun 测试接受排队中和已在跑两种拒绝（CI Node 24 偶发失败）。
+  - 第四轮：一次编辑同时把卡移回 In review 并归档时，也立即停掉评审。
+  - 合入 main 上的 P0（#128）：争议交给评审重判（E1）、命令偶发失败重跑（flaky）、共享目录命令不参与判定、问题工具的问答进评审输入。
+    - 争议结束改用“决定性地不通过”（`minor` 不结束争议），放在 `conclude` 里，挂起的结果在 A1r 后生效时同样处理。
+    - 抓到只计上一轮参与判定的项，且 `minor` 不算。
+    - 返工提示词同时带上“沿用 severity”和“被争议的项必须给结论”；上一轮结果一并带 severity 和争议意见。
+    - 两边各有一个 `findingText`：降级用的改名为 `demotionFinding`。
+    - 命令重跑也受评审停止信号控制。
+    - P0 的测试“提交变了不重跑、结果作废”改为结果保留，因为只有提交变了、内容没变（§3.6）。
+  - 合入后检查：`npm run typecheck` 退出码 0；`npm test` 173 个文件通过、1 个跳过，测试 1634 通过、6 跳过。
+  - 合入后第五轮：
+    - 卡片自己的 worktree 里，内容指纹也包含评审开始后才和开始时 commit 不同的路径。评审中改了集合外的文件，结果作废；共享目录不受影响（D6）。
+    - 符号链接按指向的路径算，不跟随，并带 `link:` 标记，与内容相同的普通文件区分开。文件逐个流式哈希。
+    - 严重程度为 minor 的 needs_user 在评审条上按通过计。
+    - 带空格的路径也能按“同一文件同一行”判为同一意见。
+    - 两个停止测试改为等就绪信号，不再靠固定等待。
+    - 未改，理由已回复在 PR 线程里：
+      - 挂起结果的生命周期记录屏障（A1r 在整整一个后续回合之后才发生）。
+      - 创建评审 session 前再查一次停止信号（窗口只有一次模型列表查询的时间，而且创建后会被删除）。
+  - 合入后 Flowly 自动评审第 1 轮返工：
+    - 每卡总上限改为真正的评审次数上限：满 10 次后，agent 的交付不跑命令、不建评审会话，交付结果带 notice；人点的 Rerun 照常评审。
+    - 返工轮的“本轮改动”改为和上一轮开始时的逐文件内容快照比对，上一轮已有、本轮没动的未提交文件不再算本轮改动。快照只存在内存里，插件重启后回退到按 commit 计算。
+    - PR #129 CodeRabbit：文件哈希带可执行位；目录（子模块）在返工轮总算本轮改动。
+  - 合入后第二次自动评审（已因用户消息取消）指出：插件重启会丢掉快照。改为写到插件数据目录 `review-snapshots/<taskId>.json`（`server/review-snapshots.ts`，原子替换，不进 board），重启后的返工轮照样按快照判断；读不出或格式不对按没有快照处理。删卡、移除项目时删除，插件启动时清掉已不存在的卡的文件。新增重启场景单测（去掉读盘时失败）和存储单测。
+  - PR #130 合入后自动评审第 1 轮返工（major）：上一轮没过的项这一轮换了个新问题、引用本轮没改的旧文件时，原兜底只管上一轮通过的项，卡片仍会被退回。补上：这种情况在引用文件不在本轮改动里、且不是上一轮引用的文件、两条意见也不相同时降为 minor；上一轮没引用文件、引用同一文件或意见相同时保持原 severity。本轮改动的路径改在调用评审前算好，有快照时写进返工轮提示（最多 200 条）。新增重启后五种情形的单测（去掉新兜底时失败）。
+  - PR #131 合入后自动评审第 1 轮返工（major）：同一个本轮没改的文件里与上一轮不同的旧问题仍会退回。用户 2026-11-27 决定改为 minor，同一意见的判定放宽：同一文件时行号相差 ≤ 20 行或任一方没写行号也算同一意见、保持原 severity。用例改为远处另一行记 minor 且卡片通过，相近行、没写行号仍退回（去掉放宽判定时失败）。
+  - PR #132 合入后自动评审第 1 轮返工（major）：上一轮记为 minor 的项会跳过两处降级判断，返工轮仍能把未改文件里的另一条旧问题判成 major 退回。改为上一轮 minor（不通过或 needs_user）按上一轮通过处理：这一轮的 fail 必须引用本轮改过的文件，否则记 minor。新增单测：阻塞问题修好后，上一轮 minor 的项在未改文件里判 major 仍只记 minor、卡片通过；引用本轮改过的文件时退回（不改时失败）。
+  - PR #133 合入后自动评审第 1 轮返工（major）：返工轮修好唯一的阻塞问题后，评审省略上一轮的 minor 项时，该项被标为 Unavailable，整轮无法通过。提示词改为上一轮只记 minor、未被本轮改动波及的项可以省略；缺 verdict 时沿用上一轮的 minor 结果（reason “Minor in the previous round; not judged again.”），争议项仍必须给结论、省略记 unavailable。新增单测（去掉沿用时失败）。CodeRabbit：上一轮引用的文件本轮改过的 minor 项不沿用，省略记 unavailable，单测覆盖（去掉条件时失败）。
+  - PR #134 合入后自动评审第 1 轮返工（major）：提示没告诉评审哪些上一轮 minor 项必须重判，遗漏受影响项会记 Unavailable。改为 daemon 在提示里逐项标 `verdict: required` / `may be left out`（上一轮没通过、有争议、上一轮 minor 引用的文件本轮改过的为 required；判定与省略沿用共用 `mayOmit`）。同一条意见要求：轮次只在确认 `byUser` 为 true 的回合结束时重置，`byUser` 缺失（来源未知）不再重置（之前按人算，spec §3.3 同步改）。单测覆盖逐项标注与来源未知的回合。
+  - 未改（理由回复在 PR 线程里）：Rerun 前删除挂起与事务之间的竞争。窗口只有一次 git 调用的时间，后果是人再按一次 Rerun。
+  - 检查：`npm run typecheck` 退出码 0；`npm test` 172 个文件通过、1 个跳过，测试 1615 通过、6 跳过。
+
+## 2026-12-02 侧栏切换模型
+
+- Paseo 0.16+ 宿主上，卡片侧栏 session composer 的 Model chip 通过 `useComposers({agentId})` + `PluginComposer.setModel` 在同一 provider 内切换模型（`docs/PASEO-0.16-SPEC.md` §3.4a）；CLI 没有模型参数，所以不走 `sessions.configure`。旧宿主、拿不到 composer、模型列表为空时保持只读与 Change in Paseo。features（Fast mode 等）仍只读。菜单浮层最高 360 px 可滚动。
+- 当前模型依次取 composer `agent.model`、`runtimeInfo.model`、保存的 `model`，都为空时取 provider 的默认模型（`currentModel`），再按 id、alias 匹配（`findModel`）；用默认模型的 session 也有打勾项，点当前模型只关菜单（自动审查返工 1）。桌面和手机都是浮层菜单（`inline={false}`）。没有新文案（复用 `Model: {modelLabel}`）、没有新 tip（与原生 composer 一致的补齐，不构成值得单独介绍的时刻）、没有新 telemetry 字段。
+- 自动审查返工（第二轮）：浮层原先固定最高 360、向上展开，窗口矮或手机键盘弹起时顶部几项落到可视区外。改为按 chip 上沿到 session 面板上沿的剩余高度限制（`upwardMenuHeight`，上限 420、下限 48），打开时及键盘/窗口变化时重新测量；Reasoning、Permissions 浮层同样适用。第三轮：重测改为等键盘抬升动画结束（跟随 `useKeyboardInset` 的稳定 `inset`），不再在 `keyboardDidShow` 时测；放不下一行时收起键盘让 composer 回落，而不是用 48 的下限把浮层顶出面板。没有改成面板内行内菜单：放不下一行只发生在键盘把 composer 抬到面板顶部附近时，行内菜单在同一块键盘上方同样没有空间。第四轮：最低高度按一条完整选项加内边距和边框算（手机 54、桌面 50），页脚移进滚动区；测量满足最低高度前浮层不显示，放不下时收起键盘并保持隐藏，回落后重测再展开；没有键盘可收时退回行内列表。第五轮：最低高度改按选项可能渲染的最大高度计算（名称一行加说明最多两行，乘系统字号缩放，缩放为 1 时 69），Label 的行高公式抽到 `textLineHeight` 共用，补了两行说明的临界测试。第六轮：每行按像素向上取整后再相加（Android 逐行取整，1.15 倍字号、3 倍密度时需要 232 px），补了该临界用例。第七轮（e231c43 之后的返工 1）：浮层原来是 chip 包装视图里的绝对定位子视图，整体在 chip 行之外，Android 只把触摸分发给父视图范围内的子视图，浮层里的滑动会被截断。改为 `useComposerChips` 返回 chip 行和浮层层，浮层画在 session 面板根容器里，按 chip 测得的窗口位置定位（`upwardMenuAnchor`），靠右的 chip 浮层左移保持在面板内。
+- 检查与未运行项见 [verification](verification/sidebar-model-switch-2026-12-02/REPORT.md)。
+
+## 2026-12-08 Auto review：去掉每卡总上限，返工预算按人介入计（卡片 b97151d8）
+
+- 起因：Admin+SMITH 项目的“多场景接入”卡 12-03、12-04 两段有人参与的工作共评审 10 次，撞上每卡总上限（D22，实现者自定的数值）进了 Blocked；12-08 人又带它走了一轮设计、开发、测试，4 次交付都没有自动评审。
+- 改动（AUTO-REVIEW-SPEC §3.3、§8.2、D22、§13.4）：
+  - 删除每卡 10 次总上限，`task.reviewCount` 读入时忽略、不再写入，交付结果不再带上限 notice。
+  - 返工用完（上一次评审 Failed）且之后人没有介入（人改状态、Rerun、确认 `byUser` 的回合结束）时，agent 的交付不启动评审：不跑命令、不建会话，卡片留在 In review 并保留 Review failed，记 `review_skipped` 事件（抽屉历史显示 “Skipped the auto review”）。人介入后从 round 1 重新评审。原来 Failed 之后任何交付都从 round 1 开始，后台唤醒的交付也能拿到一整轮新返工，这个口子以前只靠总上限挡住。
+  - 交付所在回合没结束时同样最多等 15 秒判断 `byUser`。
+  - 自动评审第 1 轮返工：被跳过的卡留在 In review，Auto status 关闭时人发消息也不移动它，agent 再交付是 In review → In review，原来不入队。改为最近一次评审 Failed 且其后有 `review_skipped` 时，状态不变的 `in_review` 写入也算交付（`skippedDeliveryPending`）。补回归单测（去掉时失败）。
+  - 自动评审第 2 轮返工：这种 In review 里的再次交付原来会拒绝 `worktree`（和 `disputes`），也跳过 PR worktree 探测。改为与其它交付同一套判断（`delivered`）。补 worktree 卡回归单测：人介入后带 `worktree` 在 In review 里交付，在 worktree 里从 round 1 评审；普通的状态不变写入仍拒绝 `worktree`（改回旧判断时失败）。
+  - 推送后自动评审返工：Blocked 泳道关闭时的 R2 和旧版上限留下的卡也停在 In review，却没有 `review_skipped`，原地再交付不入队。条件改为“在 In review 且最近一次评审 Failed”（`failedInReview`），跳过还是从 round 1 评审由评审服务判断。补单测（去掉时失败）。
+- 导览与提示：不改。用户看到的变化只是长任务不再停评审，以及历史里多一种事件。遥测：不加字段。

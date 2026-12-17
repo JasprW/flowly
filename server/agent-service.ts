@@ -25,7 +25,7 @@ import { projectScripts } from "./workflow-insights";
 import { mergeWorkpad, plansOf, workpadEnabled, workpadNote, workpadOf, workpadUpdatedAction } from "../shared/workpad";
 import { deliveryReminders, outputsReminder, type DeliveryCall } from "./reminders";
 import { DeliveryGate } from "./delivery-gate";
-import { autoReviewOf, autoReviewRuns, reviewContext } from "../shared/auto-review";
+import { autoReviewOf, autoReviewRuns, findingText, reviewContext, failedInReview } from "../shared/auto-review";
 import { prWorktree, resolveWorktree } from "./review-worktree";
 import type { DeliveredReview } from "./auto-review";
 import { setupContext, setupIncompleteMessage, setupMissing, setupReminder, type SetupItem } from "../shared/card-setup";
@@ -567,12 +567,14 @@ export class AgentService {
       !namedWorktree &&
       action === "status" &&
       (input as StatusInput).status === "in_review" &&
-      resources.task.status !== "in_review" &&
       resources.workspace.workspaceKind !== "worktree" &&
       autoReviewRuns(resources.project)
     ) {
       const board = await this.store.read();
-      if (!board.agentReceipts.some((r) => r.key === key)) {
+      // A delivery: into In review, or again in In review after a failed review (§3.3).
+      const live = board.tasks.find((t) => t.id === resources.task.id) ?? resources.task;
+      const delivering = live.status !== "in_review" || failedInReview(live);
+      if (delivering && !board.agentReceipts.some((r) => r.key === key)) {
         const links = [
           ...(outputs || []).map((o) => o.target),
           ...board.artifacts.filter((a) => a.taskId === resources.task.id && a.role === "output").map((a) => a.target),
@@ -728,11 +730,13 @@ export class AgentService {
           "INVALID_INPUT",
           "A moveTo=\"done\" move is only offered together with a delivery to In review (status in_review). Leave it out, or deliver first.",
         );
-      // Disputed findings ride on a delivery (GUARDRAILS-SPEC §6.1, B7): checked before anything is written.
-      if (worktree && (next !== "in_review" || next === previous))
+      // A delivery moves the card into In review, or delivers it again there after a failed review (§3.3); a named worktree
+      // and disputed findings (GUARDRAILS-SPEC §6.1, B7) ride on it, checked before anything is written.
+      const delivered = next === "in_review" && (next !== previous || (action === "status" && failedInReview(task)));
+      if (worktree && !delivered)
         throw new ToolError("INVALID_INPUT", "worktree is only valid when you deliver the card to In review (status in_review).");
       if (disputes?.length) {
-        if (next !== "in_review" || next === previous)
+        if (!delivered)
           throw new ToolError("INVALID_INPUT", "disputes is only valid when you deliver the card to In review (status in_review).");
         task.disputes = disputedFindings(task, disputes, new Date(this.clock()).toISOString());
       }
@@ -943,7 +947,7 @@ export class AgentService {
               ...(worktree ? { worktree } : {}),
             }));
       // An agent delivery starts the project's automatic review once this write commits (AUTO-REVIEW-SPEC §3.1).
-      if (next === "in_review" && next !== previous && autoReviewRuns(project) && this.onDelivered) {
+      if (delivered && autoReviewRuns(project) && this.onDelivered) {
         review = { taskId: task.id, projectId: project.id, eventId: event.id, agentId: identity.agentId, from: previous, ...(worktree ? { worktree } : {}) };
         // From now until that review starts, the card shows it is waiting, not the previous result (§3.1).
         task.reviewWaiting = { eventId: event.id, agentId: identity.agentId, from: previous, since: event.at, ...(worktree ? { worktree } : {}) };
@@ -1071,22 +1075,33 @@ function parseWorkpadInput(raw: unknown): WorkpadInput {
  */
 export function disputedFindings(task: Pick<Task, "review" | "disputes">, given: readonly { id: string; reason: string }[], at: string): Dispute[] {
   const out = [...(task.disputes || [])];
-  const failed = (task.review?.items || []).filter((i) => i.state === "failed");
+  // Only a failure that decided the review can be disputed: an observing or shared-directory command sent nothing back (E1, E3).
+  const failed = (task.review?.items || []).filter((i) => i.state === "failed" && i.gating);
   const unknown = given.filter((d) => !out.some((x) => x.id === d.id) && !failed.some((i) => i.id === d.id)).map((d) => d.id);
   if (unknown.length)
     throw new ToolError(
       "INVALID_INPUT",
-      `disputes can only name findings that failed in this card's latest auto review${failed.length ? ` (${failed.map((i) => i.id).join(", ")})` : " (it has none)"}; unknown: ${unknown.join(", ")}.`,
+      `disputes can only name findings that failed and decided this card's latest auto review${failed.length ? ` (${failed.map((i) => i.id).join(", ")})` : " (it has none)"}; unknown: ${unknown.join(", ")}.`,
     );
+  // The finding the dispute is about and the commit it failed on (E1): a command's dispute holds only at that sha, and
+  // only for the command as it ran.
+  const about = (item: (typeof failed)[number]) => ({
+    round: task.review!.round,
+    ...(task.review!.fingerprint.sha ? { sha: task.review!.fingerprint.sha } : {}),
+    ...(item.kind === "command" && item.argv ? { argv: [...item.argv] } : {}),
+    finding: findingText(item),
+  });
   for (const d of given) {
     const reason = d.reason.trim().slice(0, disputeLimits.reason);
-    const known = out.find((x) => x.id === d.id);
-    if (known) {
-      known.reason = reason;
+    const index = out.findIndex((x) => x.id === d.id);
+    const item = failed.find((i) => i.id === d.id);
+    if (index >= 0) {
+      // Disputed again: the reason is updated; a finding that failed again replaces the old one.
+      const { sha: _sha, argv: _argv, finding: _finding, ...known } = out[index];
+      out[index] = item ? { ...known, reason, ...about(item) } : { ...out[index], reason };
       continue;
     }
-    const item = failed.find((i) => i.id === d.id)!;
-    out.push({ id: item.id, kind: item.kind, name: item.name, reason, round: task.review!.round, at });
+    out.push({ id: item!.id, kind: item!.kind, name: item!.name, reason, at, ...about(item!) });
   }
   if (out.length > disputeLimits.perTask) throw new ToolError("INVALID_INPUT", `A card keeps at most ${disputeLimits.perTask} disputed findings.`);
   return out;

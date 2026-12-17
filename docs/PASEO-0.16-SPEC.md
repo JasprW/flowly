@@ -78,8 +78,8 @@
 - **实现（2026-11-12）**：`client/composer-fill.ts`，规则见 `docs/NATIVE-SESSION-SPEC.md` §6.4。与上文的差异：
   - 只用于原生 session 页的 Next moves timeline 卡片。Flowly 内的建议行填的是 Flowly 自己的输入框（不是 Paseo 的 composer），不变。
   - `NextMove` 只有一段 `prompt`，没有“待补的那段”的标记，所以不选中任何文字，光标放到末尾；要选中需先给建议加占位符契约。
-  - `focus()` 被拒绝时先把输入框恢复成原来的文字，再复制并提示，避免留下用户看不到的改动。
-- **验收**：0.16 宿主上 web 和手机点 Next move 都把文字填进对应 session 的输入框并聚焦，不发送；输入框已有文字时在其后空一行追加，与 `docs/NATIVE-SESSION-SPEC.md` §6.4 现行规则相同；`focus()` 被拒绝时退回复制并提示；0.15 宿主行为不变。
+  - `setPrompt()` 成功后，即使 `focus()` 被拒绝，提示词仍留在对应 session 的草稿里。找不到 composer 或 `setPrompt()` 失败时，退回复制并提示。
+- **验收**：0.16 宿主上 web 和手机点 Next move 都把文字填进对应 session 的输入框，聚焦成功时光标在末尾，不发送；输入框已有文字时在其后空一行追加，与 `docs/NATIVE-SESSION-SPEC.md` §6.4 现行规则相同。聚焦失败时保留已填入的文字，写入失败时复制原始提示词。0.15 宿主继续使用旧路径。
 
 ### 3.4 输入框控件
 
@@ -87,6 +87,18 @@
 - Task pill 与 Ideas chip 保留；阶段操作仍在原来的卡片入口。草稿、New workspace、非卡片 session 不增加输入框控件。
 - 手机端直接填入只使用 §3.3 的 composer API，不改变 timeline 的布局、建议当前性、隐藏、Copy 设置或 Move to Done 行为。
 - 验收：0.16 与 0.15 都保留 timeline 和原有 pill；输入框行内与溢出面板都没有新增阶段或 Next moves 控件；0.16 点击 timeline Next move 填入对应 session 并聚焦，已有文字空一行追加，不发送。
+
+### 3.4a 侧栏切换模型（2026-12-02，卡片「sidebar修改模型」）
+
+- **API**：§3.3 的 `PluginComposer.setModel(modelId)`。运行中的 agent 保留 provider（`setProvider` 会被拒绝），所以只能在同一 provider 内切换，与 Paseo 原生 composer 一致。CLI（0.18.2）的 `agent update` 没有模型参数，不能走 `sessions.configure`。
+- **探测**：A。侧栏 session composer 用 `useComposers({ agentId })`（hook 存在才调用；宿主不变，所以 hook 顺序稳定），取第一个 composer。
+- **行为**：卡片侧栏 Model chip 的菜单（桌面和手机都是 chip 上方的浮层，`session-preview.tsx` 固定传 `inline={false}`；超出可滚动）。浮层不放在 chip 行里，而是画在 session 面板根容器（`useComposerChips` 返回的 `layer`，作为面板最后一个子视图），按 chip 在面板中的位置定位（`upwardMenuAnchor`：左边与 chip 对齐，至少 240 宽时左移到距面板右边 8 内，宽度不超出面板；底边在 chip 上沿之上 6），这样整个浮层都在父视图的触摸范围内，Android 的滚动手势不会被 chip 行的边界截断。Model、Reasoning、Permissions 三个浮层的高度不超过 chip 上沿到 session 面板上沿的距离减 14（`upwardMenuHeight`），上限 420；打开时测量，打开期间键盘抬升动画结束（composer 的稳定抬升值变化）、窗口尺寸变化时重新测量。能放下一行的最低高度是最高的一条选项加浮层的内边距和边框（`menuMinHeight`）：选项名一行（font.md，行高 19）加说明最多两行（font.xs，行高 16），乘系统字号缩放，每行再按像素向上取整（Android 逐行取整），加上下内边距 4 + 4，取整到 dp，且不低于 44（手机）/ 40（桌面）；字号缩放为 1 时是 59 + 10 = 69；页脚（`Change in Paseo` 等）随选项一起滚动，不占固定高度。测量结果达到这个高度之前浮层不显示。放不下一行时，只可能是键盘把 composer 抬到了面板顶部附近：此时收起键盘，浮层保持隐藏，composer 回落、稳定后重新测量再展开，所以浮层得到整个面板的高度。没有键盘可收时（理论上不会出现）退回 chip 下方的行内列表。所以窗口矮或键盘弹起时浮层顶部不会超出面板，每一项都能滚到并点到：
+  - 当前模型：依次取 composer 的 `agent.model`、agent 的 `runtimeInfo.model`、agent 保存的 `model` 中第一个非空值，按 id、再按 alias 对到模型列表；三者都为空时取列表里 `isDefault` 的模型。chip 文字、打勾和“点的是不是当前模型”都用它，所以用 provider 默认模型的 session 也有打勾项，点它不会写入显式模型。
+  - 能拿到 composer、session 未归档、模型列表读到时：列出该 session provider 的模型（`providers.listModels(provider, { cwd })`，`isSelectable !== false`），当前模型打勾。点其他模型调用 `setModel`，成功后 toast `Model: {label}` 并重读 session；被拒绝时 toast 宿主给出的错误，不做其他改动。点当前模型只关菜单。
+  - provider 的 features（如 Fast mode）仍只读列在模型下方；有 features 且能打开原生 session 时保留 `Change in Paseo`。
+  - 旧宿主（无 `useComposers`）、拿不到该 agent 的 composer、或模型列表读取失败/为空：维持原来的只读展示与 `Plugins cannot switch the model or features like Fast mode yet.` + `Change in Paseo`。
+- **约束**：不切 provider；不自动发送消息；思考强度随模型变化由宿主处理，侧栏按新模型的 `thinkingOptions` 重新显示。
+- **验收**：0.16+ 宿主上侧栏切换模型后 `paseo agent inspect` 显示新模型、chip 文字更新；被拒绝时界面不变并提示错误；归档 session 的 chip 不可点；0.15 宿主行为不变。
 
 ### 3.5 插件订阅（push）
 
