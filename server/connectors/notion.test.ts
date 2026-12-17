@@ -14,6 +14,7 @@ afterEach(() => env.cleanup());
 
 const base = "https://www.notion.so";
 const DB_ID = "11111111-2222-3333-4444-555555555555";
+const DATA_SOURCE_ID = "99999999-aaaa-bbbb-cccc-dddddddddddd";
 const PAGE_1 = "aaaaaaaa-1111-2222-3333-444444444444";
 const PAGE_2 = "bbbbbbbb-1111-2222-3333-444444444444";
 const PAGE_3 = "cccccccc-1111-2222-3333-444444444444";
@@ -29,17 +30,20 @@ type FakePage = {
   updated?: string;
   archived?: boolean;
   databaseId?: string;
+  dataSourceId?: string;
   url?: string;
   blocks?: NotionBlock[];
   childBlocks?: Record<string, NotionBlock[]>;
 };
 
-type FakeComment = { id: string; text: string; created: string; author?: string };
+type FakeComment = { id: string; text: string; created: string; author?: string; href?: string };
 type Options = {
   authStatus?: number;
   searchStatus?: number;
   pageStatus?: Record<string, number>;
   commentsStatus?: number;
+  commentPageSize?: number;
+  databaseStatus?: number;
   headers?: Record<string, string>;
   blockPageSize?: number;
   searchPageSize?: number;
@@ -61,7 +65,10 @@ function notion(pages: FakePage[], comments: Record<string, FakeComment[]> = {},
     archived: !!p.archived,
     in_trash: false,
     last_edited_time: p.updated || "2026-11-20T09:00:00.000Z",
-    parent: p.databaseId ? { type: "database_id", database_id: p.databaseId } : { type: "workspace", workspace: true },
+    parent:
+      p.dataSourceId || p.databaseId
+        ? { type: "data_source_id", data_source_id: p.dataSourceId || DATA_SOURCE_ID }
+        : { type: "workspace", workspace: true },
     properties: {
       Name: { id: "title", type: "title", title: rt(p.title) },
       ...(p.status !== undefined ? { Status: { id: "st", type: "status", status: { name: p.status } } } : {}),
@@ -99,8 +106,17 @@ function notion(pages: FakePage[], comments: Record<string, FakeComment[]> = {},
       if (!found) return { status: 404, body: { message: "Could not find page" } };
       return { body: toPage(found) };
     }
+    const sourceMatch = /^\/v1\/data_sources\/([0-9a-f-]+)$/.exec(url.pathname);
+    if (sourceMatch) {
+      if (sourceMatch[1] === DATA_SOURCE_ID)
+        return {
+          body: { object: "data_source", id: DATA_SOURCE_ID, parent: { type: "database_id", database_id: DB_ID } },
+        };
+      return { status: 404, body: { message: "Not found" } };
+    }
     const dbMatch = /^\/v1\/databases\/([0-9a-f-]+)$/.exec(url.pathname);
     if (dbMatch) {
+      if (options.databaseStatus) return { status: options.databaseStatus, body: { message: "Database unavailable" } };
       if (dbMatch[1] === DB_ID) return { body: { object: "database", id: DB_ID, title: rt("Product Specs") } };
       return { status: 404, body: { message: "Not found" } };
     }
@@ -130,10 +146,14 @@ function notion(pages: FakePage[], comments: Record<string, FakeComment[]> = {},
       const list = (comments[id] || []).map((c) => ({
         id: c.id,
         created_time: c.created,
-        rich_text: rt(c.text),
+        rich_text: rt(c.text, c.href ? { href: c.href } : undefined),
         created_by: { id: "u1", name: c.author || "Ada" },
       }));
-      return { body: { object: "list", results: list, has_more: false, next_cursor: null } };
+      const pageSize = options.commentPageSize || list.length || 100;
+      const offset = Number(url.searchParams.get("start_cursor") || "0");
+      const slice = list.slice(offset, offset + pageSize);
+      const next = offset + pageSize < list.length ? String(offset + pageSize) : null;
+      return { body: { object: "list", results: slice, has_more: !!next, next_cursor: next } };
     }
     return undefined;
   };
@@ -155,7 +175,7 @@ describe("Notion (CONNECTORS-SPEC §16)", () => {
     expect(x.connection).toMatchObject({ provider: "notion", baseUrl: base, account: "Acme Workspace (Flowly Bot)" });
     expect(x.calls[0]!.url.href).toBe("https://api.notion.com/v1/users/me");
     expect(x.calls[0]!.headers.Authorization).toBe("Bearer ntn_secret_token");
-    expect(x.calls[0]!.headers["Notion-Version"]).toBe("2022-06-28");
+    expect(x.calls[0]!.headers["Notion-Version"]).toBe("2025-09-03");
     expect(JSON.stringify(await x.service.list())).not.toContain("ntn_secret_token");
 
     const refused = await env.service(notion([], {}, { authStatus: 401 }).fetchImpl);
@@ -282,6 +302,9 @@ describe("Notion (CONNECTORS-SPEC §16)", () => {
     const noComments = await connected(pages, {}, { commentsStatus: 403 });
     const readable = await noComments.service.detail(refOf(noComments.connection.id, PAGE_1));
     expect(readable.markdown).toContain("# Search Architecture");
+    expect(readable.markdown).toContain("## Comments (not read)");
+    expect(readable.markdown).toContain("does not have permission to read them");
+    expect(readable.truncated).toBe(true);
     expect((await noComments.service.list())[0]!.authFailed).toBe(false);
   });
 
@@ -524,5 +547,121 @@ describe("Notion (CONNECTORS-SPEC §16)", () => {
     expect(reviewerChanged.markdown).toContain("- Reviewers: Grace, Bob");
     expect(reviewerChanged.fingerprint).not.toBe(first.fingerprint);
     expect(fingerprintChanged("input", first.fingerprint, reviewerChanged.fingerprint)).toBe(true);
+  });
+
+  test("resolves the database title through the page's data source and retries after a failed lookup", async () => {
+    const options: Options = { databaseStatus: 404 };
+    const x = await connected([{ id: PAGE_1, title: "Data source page", databaseId: DB_ID }], {}, options);
+    const ref = refOf(x.connection.id, PAGE_1);
+
+    const inaccessible = await x.service.detail(ref, true);
+    expect(inaccessible.summary.container).toBe("");
+    expect(inaccessible.markdown).toContain("# Data source page");
+
+    delete options.databaseStatus;
+    const recovered = await x.service.detail(ref, true);
+    expect(recovered.summary.container).toBe("Product Specs");
+    expect(recovered.markdown).toContain("- Database: Product Specs");
+    expect(x.calls.some((call) => call.url.pathname === `/v1/data_sources/${DATA_SOURCE_ID}`)).toBe(true);
+    expect(x.calls.every((call) => call.headers["Notion-Version"] === "2025-09-03")).toBe(true);
+  });
+
+  test("marks a capped comment scan as partial and changes the fingerprint when it becomes partial", async () => {
+    const created = (i: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString();
+    const many: FakeComment[] = Array.from({ length: 500 }, (_, i) => ({ id: `c-${i}`, text: `Comment ${i}`, created: created(i) }));
+    const x = await connected([{ id: PAGE_1, title: "Many comments" }], { [PAGE_1]: many }, { commentPageSize: 100 });
+    const ref = refOf(x.connection.id, PAGE_1);
+    const complete = await x.service.detail(ref, true);
+    expect(complete.truncated).toBe(false);
+    expect(complete.markdown).toContain("## Comments (latest 20 of 500)");
+
+    many.push({ id: "c-500", text: "Comment 500", created: created(500) });
+    const partial = await x.service.detail(ref, true);
+    expect(partial.truncated).toBe(true);
+    expect(partial.markdown).toContain("## Comments (partial: showing 20 of 500 loaded)");
+    expect(partial.markdown).not.toContain("## Comments (latest 20 of 500)");
+    expect(partial.markdown).toContain("…(more comments on Notion; read the rest at ");
+    expect(partial.fingerprint).not.toBe(complete.fingerprint);
+  });
+
+  test("uses an outer code fence longer than embedded backtick runs", async () => {
+    const code = "before\n```\nconst answer = 42;\n```\nafter";
+    const x = await connected([
+      { id: PAGE_1, title: "Fenced doc", blocks: [{ id: "b1", type: "code", code: { language: "markdown", rich_text: rt(code) } }] },
+    ]);
+    const detail = await x.service.detail(refOf(x.connection.id, PAGE_1));
+    expect(detail.markdown).toContain("````markdown\nbefore\n```\nconst answer = 42;\n```\nafter\n````");
+  });
+
+  test("includes comment link destinations in the discussion fingerprint", async () => {
+    const comment: FakeComment = { id: "c1", text: "Spec", created: "2026-11-20T10:00:00.000Z", href: "https://example.com/a" };
+    const comments = { [PAGE_1]: [comment] };
+    const x = await connected([{ id: PAGE_1, title: "Linked comment" }], comments);
+    const ref = refOf(x.connection.id, PAGE_1);
+    const first = await x.service.detail(ref, true);
+    expect(first.markdown).toContain("[Spec](https://example.com/a)");
+
+    comment.href = "https://example.com/b";
+    const changed = await x.service.detail(ref, true);
+    expect(changed.markdown).toContain("[Spec](https://example.com/b)");
+    expect(changed.fingerprint).not.toBe(first.fingerprint);
+  });
+
+  test("does not treat a non-assignee people property as the assignee", async () => {
+    const pages: FakePage[] = [{ id: PAGE_1, title: "Reviewer list", reviewers: ["Grace"] }];
+    const x = await connected(pages);
+    const ref = refOf(x.connection.id, PAGE_1);
+    const first = await x.service.detail(ref, true);
+    expect(first.summary.assignee).toBe("");
+    expect(first.markdown).not.toContain("- Assignee:");
+    expect(first.markdown).toContain("- Reviewers: Grace");
+
+    pages[0]!.reviewers = ["Grace", "Lin"];
+    const changed = await x.service.detail(ref, true);
+    expect(changed.fingerprint).not.toBe(first.fingerprint);
+    expect(changed.markdown).toContain("- Reviewers: Grace, Lin");
+  });
+
+  test("fills the nested block budget in document order regardless of response timing", async () => {
+    const firstParent = "f0000000-1111-2222-3333-444444444444";
+    const secondParent = "f1111111-1111-2222-3333-444444444444";
+    const paragraphs: NotionBlock[] = Array.from({ length: 196 }, (_, i) => ({
+      id: `b-${i}`,
+      type: "paragraph",
+      paragraph: { rich_text: rt(`Paragraph ${i}`) },
+    }));
+    const pages: FakePage[] = [
+      {
+        id: PAGE_1,
+        title: "Document order",
+        blocks: [
+          ...paragraphs,
+          { id: firstParent, type: "toggle", has_children: true, toggle: { rich_text: rt("First parent") } },
+          { id: secondParent, type: "toggle", has_children: true, toggle: { rich_text: rt("Second parent") } },
+        ],
+        childBlocks: {
+          [firstParent]: [
+            { id: "a1", type: "paragraph", paragraph: { rich_text: rt("First child") } },
+            { id: "a2", type: "paragraph", paragraph: { rich_text: rt("First child two") } },
+          ],
+          [secondParent]: [
+            { id: "b1", type: "paragraph", paragraph: { rich_text: rt("Second child") } },
+            { id: "b2", type: "paragraph", paragraph: { rich_text: rt("Second child two") } },
+          ],
+        },
+      },
+    ];
+    const x = notion(pages, {}, { blockPageSize: 100 });
+    const fetchImpl = (async (input: URL | RequestInfo, init?: RequestInit) => {
+      if (String(input).includes(`/v1/blocks/${firstParent}/children`))
+        await new Promise<void>((resolve) => setTimeout(resolve, 25));
+      return x.fetchImpl(input, init);
+    }) as typeof fetch;
+    const service = await env.service(fetchImpl);
+    const connection = await service.save({ provider: "notion", baseUrl: base, secret: "ntn_secret_token" });
+    const detail = await service.detail(refOf(connection.id, PAGE_1));
+    expect(detail.markdown).toContain("First child");
+    expect(detail.markdown).not.toContain("Second child");
+    expect(detail.truncated).toBe(true);
   });
 });

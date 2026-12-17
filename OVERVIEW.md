@@ -36,7 +36,7 @@ Connect a Linear workspace in Settings → Connections with its `https://linear.
 
 ## Notion inputs
 
-Connect a Notion internal integration in Settings → Connections with its integration secret (Read content, and optionally Read comments). Start a card with From Notion, or attach a page to an existing card through Artifacts +. Find pages by Notion link, page ID or title words, or pick a recently edited page shared with the integration. Agents read the page metadata, Markdown-converted blocks and latest 20 comments with `flowly_read_external`. The secret stays on the daemon and is sent only to `https://api.notion.com`. Flowly only reads Notion; page properties never move a card.
+Connect a Notion internal integration in Settings → Connections with its integration secret (Read content, and optionally Read comments). Start a card with From Notion, or attach a page to an existing card through Artifacts +. Find pages by Notion link, page ID or title words, or pick a recently edited page shared with the integration. Agents read the page metadata, Markdown-converted blocks and up to 20 comments with `flowly_read_external`; a shortened or unavailable comment read is marked truncated. The secret stays on the daemon and is sent only to `https://api.notion.com`. Flowly only reads Notion; page properties never move a card.
 
 ## Auto review, guardrails and memory
 

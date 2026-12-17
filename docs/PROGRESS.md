@@ -33,11 +33,12 @@
 
 ## Notion page connector — 2026-11-25
 
-- Added Notion as the eighth read-only provider family (`CONNECTORS-SPEC §16`). Each connection binds a Notion internal integration secret held only by the daemon (`https://api.notion.com`, `Notion-Version: 2022-06-28`).
+- Added Notion as the eighth read-only provider family (`CONNECTORS-SPEC §16`). Each connection binds a Notion internal integration secret held only by the daemon (`https://api.notion.com`, `Notion-Version: 2025-09-03`).
 - Recognizes Notion page URLs across `notion.so`, `www.notion.so`, `app.notion.com`, and `*.notion.site` (including workspace paths, title slugs, compact 32-hex / dashed UUIDs, and database peek `?p=<id>` links) plus bare UUID/32-hex keys.
 - Picker lists recently edited pages shared with the integration and searches by title via `POST /v1/search` (the sole allowlisted POST endpoint; all other paths are GET-only and mutating endpoints are refused). Full reads fetch paginated block children (depth 2, up to 200 blocks) converted to Markdown, parent database names, rich properties, and paginated comments (latest 20, gracefully degrading on 403 when Read comments is disabled).
 - Fingerprints cover title, non-status properties, rendered blocks, and comments (with separate discussion hash); status, priority, and assignee changes do not trigger unread.
 - Updated nine translation catalogs, onboarding copy, skill text, and docs; no version, telemetry, or What's new changes.
+- PR #124 review follow-up: Notion API 2025-09-03 data-source parents resolve database labels through `/v1/data_sources/<id>` → `/v1/databases/<id>` and no longer cache failed lookups; only an explicitly mapped assignee property is excluded from the fingerprint; the shared nested-block budget is filled in document order; capped comment scans are marked partial with the remaining cursor in the discussion fingerprint, and a 403 on Read comments marks comments unread with `truncated`; code fences are longer than embedded backtick runs; comment fingerprints include link destinations; the live title-search check uses documented fixture env vars; the French tip uses “Depuis…”.
 
 ## Auto review retry and Attention after a failure (card "auto review优化") — 2026-11-24
 

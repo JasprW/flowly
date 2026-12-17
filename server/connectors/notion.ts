@@ -7,13 +7,14 @@ import { withDiscussion } from "./fingerprint";
 /** Notion pages (CONNECTORS-SPEC §16), cloud only, REST API v1. */
 
 const API_ROOT = "https://api.notion.com";
-const NOTION_VERSION = "2022-06-28";
+const NOTION_VERSION = "2025-09-03";
 const UUID_SEGMENT = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 
 const readEndpoints = [
   /^\/v1\/users\/me$/,
   new RegExp(`^/v1/pages/${UUID_SEGMENT}$`),
   new RegExp(`^/v1/blocks/${UUID_SEGMENT}/children$`),
+  new RegExp(`^/v1/data_sources/${UUID_SEGMENT}$`),
   new RegExp(`^/v1/databases/${UUID_SEGMENT}$`),
   /^\/v1\/comments$/,
 ];
@@ -73,9 +74,11 @@ export type NotionPage = {
   in_trash?: boolean;
   created_time?: string;
   last_edited_time?: string;
-  parent?: { type?: string; database_id?: string; data_source_id?: string; page_id?: string; workspace?: boolean };
+  parent?: NotionParent;
   properties?: Record<string, NotionProperty>;
 };
+
+type NotionParent = { type?: string; database_id?: string; data_source_id?: string; page_id?: string; workspace?: boolean };
 
 export type NotionBlock = {
   id?: string;
@@ -95,9 +98,19 @@ type NotionComment = {
 };
 
 type Paged<T> = { results?: T[]; has_more?: boolean; next_cursor?: string | null };
-type Full = { page: NotionPage; blocks: NotionBlock[]; comments: NotionComment[]; totalComments: number; truncatedBlocks: boolean };
+type CommentScan = { comments: NotionComment[]; total: number; partial: boolean; cursor: string | null; unavailable: boolean };
+type Full = {
+  page: NotionPage;
+  blocks: NotionBlock[];
+  comments: NotionComment[];
+  totalComments: number;
+  truncatedBlocks: boolean;
+  commentsPartial: boolean;
+  commentCursor: string | null;
+  commentsUnavailable: boolean;
+};
 
-/** Database titles cached per connection + database id for 10 minutes; misses never fail a read. */
+/** Database titles cached per connection + parent id for 10 minutes; lookup failures never fail a read or get cached. */
 const databaseNames = new Map<string, { name: string; at: number }>();
 
 function http(connection: StoredConnection, fetchImpl: Fetch) {
@@ -228,8 +241,7 @@ function summaryProperties(page: NotionPage) {
     findProperty(page, (name, p) => p.type === "select" && /^status$/i.test(name.trim()));
   const priority = findProperty(page, (name, p) => (p.type === "select" || p.type === "status") && /^priority$/i.test(name.trim()));
   const assignee =
-    findProperty(page, (name, p) => p.type === "people" && /(assignee|owner|负责人)/i.test(name)) ||
-    findProperty(page, (_, p) => p.type === "people");
+    findProperty(page, (name, p) => p.type === "people" && /(assignee|owner|负责人)/i.test(name));
   return { status, priority, assignee };
 }
 
@@ -254,21 +266,51 @@ export function notionSummary(connection: Pick<StoredConnection, "id" | "baseUrl
   };
 }
 
-async function databaseTitle(connection: StoredConnection, client: ReadOnlyHttp, databaseId: string | undefined): Promise<string> {
-  const id = notionPageId(databaseId);
-  if (!id) return "";
-  const cacheKey = `${connection.id}:${id}`;
+function parentCacheKey(parent: NotionPage["parent"]): string {
+  const dataSourceId = notionPageId(parent?.data_source_id);
+  if (dataSourceId) return `data-source:${dataSourceId}`;
+  const databaseId = notionPageId(parent?.database_id);
+  return databaseId ? `database:${databaseId}` : "";
+}
+
+async function databaseTitle(connection: StoredConnection, client: ReadOnlyHttp, parent: NotionPage["parent"]): Promise<string> {
+  const key = parentCacheKey(parent);
+  if (!key) return "";
+  const cacheKey = `${connection.id}:${key}`;
   const cached = databaseNames.get(cacheKey);
   if (cached && Date.now() - cached.at < CONTAINER_TTL_MS) return cached.name;
+  let name = "";
   try {
-    const { data } = await client.get<{ title?: RichText[] }>(`/v1/databases/${id}`);
-    const name = plainText(data.title).trim();
-    databaseNames.set(cacheKey, { name, at: Date.now() });
-    return name;
+    if (parent?.data_source_id) {
+      const dataSourceId = notionPageId(parent.data_source_id);
+      if (!dataSourceId) return "";
+      const { data: dataSource } = await client.get<{ title?: RichText[]; parent?: { database_id?: string } }>(
+        `/v1/data_sources/${dataSourceId}`,
+      );
+      name = plainText(dataSource.title).trim();
+      const databaseId = notionPageId(dataSource.parent?.database_id);
+      if (databaseId) {
+        try {
+          const { data: database } = await client.get<{ title?: RichText[] }>(`/v1/databases/${databaseId}`);
+          const databaseName = plainText(database.title).trim();
+          if (databaseName) name = databaseName;
+        } catch {
+          // Keep the data source title (or no container) when only the container metadata is inaccessible.
+        }
+      }
+    } else if (parent?.database_id) {
+      const databaseId = notionPageId(parent.database_id);
+      if (databaseId) {
+        const { data: database } = await client.get<{ title?: RichText[] }>(`/v1/databases/${databaseId}`);
+        name = plainText(database.title).trim();
+      }
+    }
   } catch {
-    databaseNames.set(cacheKey, { name: "", at: Date.now() });
+    // Parent metadata is optional and a failed lookup must not poison the cache or fail the page read.
     return "";
   }
+  if (name) databaseNames.set(cacheKey, { name, at: Date.now() });
+  return name;
 }
 
 async function fetchBlocks(client: ReadOnlyHttp, blockId: string, depth: number, budget: { count: number; truncated: boolean }): Promise<NotionBlock[]> {
@@ -302,24 +344,26 @@ async function fetchBlocks(client: ReadOnlyHttp, blockId: string, depth: number,
     if (depth >= MAX_BLOCK_DEPTH || budget.count >= MAX_BLOCKS) {
       budget.truncated = true;
     } else {
-      await mapLimit(parents, 3, async (parent) => {
+      // Fill the shared budget in document order so response timing cannot choose which blocks survive.
+      for (const parent of parents) {
         if (budget.count >= MAX_BLOCKS) {
           budget.truncated = true;
-          return;
+          break;
         }
         const childId = notionPageId(parent.id);
-        if (!childId) return;
+        if (!childId) continue;
         parent.children = await fetchBlocks(client, childId, depth + 1, budget);
-      });
+      }
     }
   }
   return blocks;
 }
 
-async function fetchComments(client: ReadOnlyHttp, pageId: string): Promise<{ comments: NotionComment[]; total: number }> {
+async function fetchComments(client: ReadOnlyHttp, pageId: string): Promise<CommentScan> {
   const all: NotionComment[] = [];
   let cursor: string | undefined;
   let pages = 0;
+  let partial = false;
   try {
     while (pages < MAX_COMMENT_PAGES) {
       pages += 1;
@@ -331,14 +375,22 @@ async function fetchComments(client: ReadOnlyHttp, pageId: string): Promise<{ co
       all.push(...(data.results || []));
       if (!data.has_more || !data.next_cursor) break;
       cursor = data.next_cursor;
+      if (pages >= MAX_COMMENT_PAGES) partial = true;
     }
   } catch (error) {
     // Integrations without "Read comments" receive 403 (mapped to EXTERNAL_NOT_FOUND); keep the page readable.
-    if (error instanceof ExternalError && error.code === "EXTERNAL_NOT_FOUND") return { comments: [], total: 0 };
+    if (error instanceof ExternalError && error.code === "EXTERNAL_NOT_FOUND")
+      return { comments: [], total: 0, partial: true, cursor: null, unavailable: true };
     throw error;
   }
   all.sort((a, b) => (a.created_time || "").localeCompare(b.created_time || ""));
-  return { comments: all.slice(-connectorLimits.comments), total: all.length };
+  return {
+    comments: all.slice(-connectorLimits.comments),
+    total: all.length,
+    partial,
+    cursor: partial ? cursor || null : null,
+    unavailable: false,
+  };
 }
 
 function tableToMarkdown(rows: readonly NotionBlock[]): string[] {
@@ -368,6 +420,13 @@ function stableHostedUrl(url: string): string {
   } catch {
     return url.split(/[?#]/)[0] || "";
   }
+}
+
+/** Use a fence longer than any backtick run in the code, so embedded Markdown fences stay literal. */
+function codeFence(code: string): string {
+  let longest = 0;
+  for (const run of code.match(/`+/g) || []) longest = Math.max(longest, run.length);
+  return "`".repeat(Math.max(3, longest + 1));
 }
 
 function renderBlocks(blocks: readonly NotionBlock[], indent = "", stableUrls = false): string[] {
@@ -420,7 +479,8 @@ function renderBlocks(blocks: readonly NotionBlock[], indent = "", stableUrls = 
     } else if (type === "code") {
       const lang = payload.language && payload.language !== "plain text" ? payload.language : "";
       const code = plainText(payload.rich_text);
-      lines.push(`${indent}\`\`\`${lang}`, code, `${indent}\`\`\``);
+      const fence = codeFence(code);
+      lines.push(`${indent}${fence}${lang}`, code, `${indent}${fence}`);
     } else if (type === "divider") {
       lines.push(`${indent}---`);
     } else if (type === "equation") {
@@ -456,8 +516,7 @@ async function readPage(connection: StoredConnection, fetchImpl: Fetch, rawKey: 
   if (!id) throw new ExternalError("EXTERNAL_INVALID", `"${rawKey}" is not a Notion page id.`);
   const client = http(connection, fetchImpl);
   const { data: page } = await client.get<NotionPage>(`/v1/pages/${id}`);
-  const dbId = page.parent?.database_id;
-  const container = dbId ? await databaseTitle(connection, client, dbId) : "";
+  const container = await databaseTitle(connection, client, page.parent);
   const summary = notionSummary(connection, page, container);
   if (!full) return { summary };
   const budget = { count: 0, truncated: false };
@@ -473,6 +532,9 @@ async function readPage(connection: StoredConnection, fetchImpl: Fetch, rawKey: 
       comments: commentsResult.comments,
       totalComments: commentsResult.total,
       truncatedBlocks: budget.truncated,
+      commentsPartial: commentsResult.partial,
+      commentCursor: commentsResult.cursor,
+      commentsUnavailable: commentsResult.unavailable,
     } satisfies Full,
   };
 }
@@ -501,13 +563,17 @@ async function searchPages(connection: StoredConnection, fetchImpl: Fetch, query
     if (!data.has_more || !data.next_cursor) break;
     cursor = data.next_cursor;
   }
-  const uniqueDbs = [...new Set(pages.map((p) => p.parent?.database_id).filter((id): id is string => !!id))];
-  const dbMap = new Map<string, string>();
-  await mapLimit(uniqueDbs, 4, async (dbId) => {
-    dbMap.set(dbId, await databaseTitle(connection, client, dbId));
+  const parents = new Map<string, NonNullable<NotionPage["parent"]>>();
+  for (const p of pages) {
+    const key = parentCacheKey(p.parent);
+    if (key && p.parent && !parents.has(key)) parents.set(key, p.parent);
+  }
+  const containers = new Map<string, string>();
+  await mapLimit([...parents], 4, async ([key, parent]) => {
+    containers.set(key, await databaseTitle(connection, client, parent));
   });
   return pages.slice(0, limit).map((p) => ({
-    summary: notionSummary(connection, p, p.parent?.database_id ? dbMap.get(p.parent.database_id) || "" : ""),
+    summary: notionSummary(connection, p, containers.get(parentCacheKey(p.parent)) || ""),
   }));
 }
 
@@ -571,15 +637,17 @@ export const notionAdapter: ConnectorAdapter = {
     return found.filter((f): f is Fetched => !!f);
   },
   fingerprint(full) {
-    const { page, blocks, comments } = full as Full;
+    const { page, blocks, comments, commentsPartial, commentCursor, commentsUnavailable } = full as Full;
     const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 16);
-    const discussion = comments.map((c) => `${c.id || ""}:${c.created_time || ""}:${plainText(c.rich_text)}`);
+    const discussion = comments.map((c) => `${c.id || ""}:${c.created_time || ""}:${richTextToMarkdown(c.rich_text)}`);
+    if (commentsUnavailable) discussion.push("comments:unavailable");
+    else if (commentsPartial) discussion.push(`comments:partial:${commentCursor || ""}`);
     const body = renderBlocks(blocks, "", true).join("\n");
     const props = contentProperties(page);
     return withDiscussion(hash([pageTitle(page), props, body, discussion]), hash(discussion));
   },
   markdown(summary, full, limit) {
-    const { page, blocks, comments, totalComments, truncatedBlocks } = full as Full;
+    const { page, blocks, comments, totalComments, truncatedBlocks, commentsPartial, commentsUnavailable } = full as Full;
     const meta: [string, string][] = [
       ["Database", summary.container],
       ["Status", summary.status],
@@ -593,14 +661,22 @@ export const notionAdapter: ConnectorAdapter = {
     const body = bodyLines.join("\n").trim() || "(empty)";
     const sections = [`# ${summary.summary}`, summary.url, "", ...metaLines, "", "## Content", "", body];
     if (truncatedBlocks) sections.push("", `…(more blocks on Notion; read the rest at ${summary.url})`);
-    if (comments.length) {
-      sections.push("", `## Comments (latest ${comments.length} of ${Math.max(totalComments, comments.length)})`);
+    if (commentsUnavailable) {
+      sections.push("", "## Comments (not read)", "", "Comments were not read: this Notion integration does not have permission to read them.");
+    } else if (comments.length) {
+      sections.push(
+        "",
+        commentsPartial
+          ? `## Comments (partial: showing ${comments.length} of ${totalComments} loaded)`
+          : `## Comments (latest ${comments.length} of ${Math.max(totalComments, comments.length)})`,
+      );
       for (const c of comments) {
         const author = c.created_by?.name || "Someone";
         sections.push("", `### ${author} · ${c.created_time || ""}`, "", richTextToMarkdown(c.rich_text).trim());
       }
+      if (commentsPartial) sections.push("", `…(more comments on Notion; read the rest at ${summary.url})`);
     }
     const result = cut(sections.join("\n"), summary.url, limit);
-    return { markdown: result.markdown, truncated: result.truncated || truncatedBlocks };
+    return { markdown: result.markdown, truncated: result.truncated || truncatedBlocks || commentsPartial || commentsUnavailable };
   },
 };

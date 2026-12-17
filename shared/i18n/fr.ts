@@ -1258,7 +1258,7 @@ const catalog: Catalog = {
   "Update README": "Mettre à jour le README",
   "When an agent asks, waits for approval or fails, its card says so.": "Quand un agent pose une question, attend une approbation ou échoue, sa carte l'indique.",
   "Your likely next message, one tap away.": "Votre prochain message probable, à un clic.",
-  "Work from Jira, Confluence, GitHub, GitLab, Azure DevOps, Shortcut, Linear or Notion: connect them in Settings → Connections, then start a card with From… or add items with the Artifacts +. Flowly only reads them.": "Travaillez depuis Jira, Confluence, GitHub, GitLab, Azure DevOps, Shortcut, Linear ou Notion : connectez-les dans Réglages → Connexions, puis créez une carte avec À partir de… ou ajoutez des éléments avec le + des Artefacts. Flowly se contente de les lire.",
+  "Work from Jira, Confluence, GitHub, GitLab, Azure DevOps, Shortcut, Linear or Notion: connect them in Settings → Connections, then start a card with From… or add items with the Artifacts +. Flowly only reads them.": "Travaillez depuis Jira, Confluence, GitHub, GitLab, Azure DevOps, Shortcut, Linear ou Notion : connectez-les dans Réglages → Connexions, puis créez une carte avec Depuis… ou ajoutez des éléments avec le + des Artefacts. Flowly se contente de les lire.",
   "Azure DevOps work item": "Élément de travail Azure DevOps",
   "Work item number, AB#123, a link or words from the title": "Numéro d'élément de travail, AB#123, un lien ou des mots du titre",
   "Open work items assigned to me": "Éléments de travail ouverts qui me sont assignés",
