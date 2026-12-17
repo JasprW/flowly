@@ -183,6 +183,7 @@ function richTextToMarkdown(items: readonly RichText[] | undefined): string {
         const pad = text.startsWith("`") || text.endsWith("`") ? " " : "";
         text = `${ticks}${pad}${text}${pad}${ticks}`;
       } else {
+        text = text.replace(/`/g, "\\`");
         if (ann?.bold) text = `**${text}**`;
         if (ann?.italic) text = `*${text}*`;
         if (ann?.strikethrough) text = `~~${text}~~`;
@@ -722,8 +723,10 @@ export const notionAdapter: ConnectorAdapter = {
     const body = bodyLines.join("\n").trim() || "(empty)";
     const sections = [`# ${summary.summary}`, summary.url, "", ...metaLines, "", "## Content", "", body];
     if (truncatedBlocks) sections.push("", `…(more blocks on Notion; read the rest at ${summary.url})`);
+    let unavailableNotice = "";
     if (commentsUnavailable) {
-      sections.push("", "## Comments (not read)", "", "Comments were not read: this Notion integration does not have permission to read them.");
+      unavailableNotice =
+        "\n\n## Comments (not read)\n\nComments were not read: this Notion integration does not have permission to read them.";
     } else if (comments.length) {
       sections.push(
         "",
@@ -737,7 +740,15 @@ export const notionAdapter: ConnectorAdapter = {
       }
       if (commentsPartial) sections.push("", `…(more comments on Notion; read the rest at ${summary.url})`);
     }
-    const result = cut(sections.join("\n"), summary.url, limit);
+    const main = sections.join("\n");
+    if (unavailableNotice) {
+      if (Buffer.byteLength(main + unavailableNotice) <= limit)
+        return { markdown: main + unavailableNotice, truncated: truncatedBlocks || commentsPartial || commentsUnavailable };
+      const noticeBytes = Buffer.byteLength(unavailableNotice);
+      const result = cut(main, summary.url, Math.max(1, limit - noticeBytes));
+      return { markdown: result.markdown + unavailableNotice, truncated: true };
+    }
+    const result = cut(main, summary.url, limit);
     return { markdown: result.markdown, truncated: result.truncated || truncatedBlocks || commentsPartial || commentsUnavailable };
   },
 };

@@ -436,6 +436,47 @@ describe("Notion (CONNECTORS-SPEC §16)", () => {
     }
   });
 
+  test("recovers a removed connection through the accessible replacement among several matching integrations", async () => {
+    const pages: FakePage[] = [
+      {
+        id: PAGE_1,
+        title: "Recovered Page",
+        blocks: [{ id: "b1", type: "paragraph", paragraph: { rich_text: rt("Recovered body.") } }],
+      },
+    ];
+    const byToken = (auth: string | undefined) => {
+      if (auth === "Bearer ntn_one") return notion(pages, {}, { pageStatus: { [PAGE_1]: 403 } });
+      if (auth === "Bearer ntn_two" || auth === "Bearer ntn_three") return notion(pages);
+      return notion([], {}, { authStatus: 401 });
+    };
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const headers = new Headers(init?.headers);
+      return byToken(headers.get("Authorization") ?? undefined).fetchImpl(input, init);
+    };
+    const x = await agentFixture();
+    try {
+      const service = await env.service(fetchImpl);
+      await service.save({ provider: "notion", name: "First", baseUrl: base, secret: "ntn_one" });
+      const second = await service.save({ provider: "notion", name: "Second", baseUrl: base, secret: "ntn_two" });
+      const link = `https://www.notion.so/Recovered-Page-${PAGE_1.replace(/-/g, "")}`;
+      expect((await service.recognize(link))?.external.connectionId).toBe(second.id);
+
+      const artifacts = new ArtifactService(x.store, service);
+      const linked = await artifacts.create({ taskId: "t", role: "input", target: link }, x.paseo);
+      x.service.connectors = service;
+
+      await service.remove(second.id);
+      const third = await service.save({ provider: "notion", name: "Third", baseUrl: base, secret: "ntn_three" });
+      expect((await service.locate([linked])).get(linked.id)?.connectionId).toBe(third.id);
+      expect(await x.service.readExternal(x.identity, { artifactId: linked.id })).toMatchObject({
+        markdown: expect.stringContaining("Recovered body."),
+      });
+    } finally {
+      await x.store.close();
+      await rm(x.root, { recursive: true, force: true });
+    }
+  });
+
   test("hosted attachment URL renewals keep fingerprint stable while preview shows fresh URL", async () => {
     const baseAttachment = "https://prod-files-secure.s3.us-west-2.amazonaws.com/ws-1/file-1/spec.pdf";
     const pages: FakePage[] = [
@@ -694,6 +735,18 @@ describe("Notion (CONNECTORS-SPEC §16)", () => {
     expect(detail.markdown).toContain("Read `` `foo` `` and `plain`");
   });
 
+  test("escapes adjacent plain-text backticks so they cannot merge with a code delimiter", async () => {
+    const x = await connected([
+      {
+        id: PAGE_1,
+        title: "Adjacent ticks",
+        blocks: [{ id: "b1", type: "paragraph", paragraph: { rich_text: [...rt("a`"), ...rt("b", { code: true })] } }],
+      },
+    ]);
+    const detail = await x.service.detail(refOf(x.connection.id, PAGE_1));
+    expect(detail.markdown).toContain("a\\`" + "`b`");
+  });
+
   test("renders rich-text properties as Markdown and fingerprints link destinations", async () => {
     const pages: FakePage[] = [{ id: PAGE_1, title: "Rich text link", summaryText: "Spec", summaryHref: "https://example.com/a" }];
     const x = await connected(pages);
@@ -805,5 +858,25 @@ describe("Notion (CONNECTORS-SPEC §16)", () => {
     );
     const detail = await x.service.detail(refOf(x.connection.id, PAGE_1));
     expect(detail.markdown).toContain("> ```ts\n> const a = 1;\n> const b = 2;\n> ```");
+  });
+
+  test("keeps the comments-not-read notice when the body forces Markdown truncation", async () => {
+    const x = await connected(
+      [
+        {
+          id: PAGE_1,
+          title: "Huge page",
+          blocks: [{ id: "b1", type: "paragraph", paragraph: { rich_text: rt("x".repeat(70_000)) } }],
+        },
+      ],
+      {},
+      { commentsStatus: 403 },
+    );
+    const detail = await x.service.detail(refOf(x.connection.id, PAGE_1), true);
+    expect(detail.truncated).toBe(true);
+    expect(detail.markdown).toContain("…(truncated; read the rest at ");
+    expect(detail.markdown).toContain("## Comments (not read)");
+    expect(detail.markdown).toContain("does not have permission to read them");
+    expect(Buffer.byteLength(detail.markdown)).toBeLessThanOrEqual(64 * 1024);
   });
 });

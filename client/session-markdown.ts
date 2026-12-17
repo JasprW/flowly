@@ -189,7 +189,7 @@ function wordChar(char: string | undefined) {
 }
 export function parseSessionInline(text: string): InlinePart[] {
   const pattern =
-    /`([^`\n]+)`|\*\*([^*\n]+)\*\*|__([^_\n]+)__|\[([^\]\n]+)\]\((?:<([^>\n]+)>|((?:[^\s()]|\([^\s()]*\))+))(?:\s+"[^"\n]*")?\)|<(https?:\/\/[^\s<>]+)>|(https?:\/\/[^\s<>]*[^\s<>.,;:!?)\]'"*_])|\*([^*\n]+)\*|_([^_\n]+)_/g;
+    /(?<!`)(`+)(?!`)([^\n]*?)(?<!`)\1(?!`)|\*\*([^*\n]+)\*\*|__([^_\n]+)__|\[([^\]\n]+)\]\((?:<([^>\n]+)>|((?:[^\s()]|\([^\s()]*\))+))(?:\s+"[^"\n]*")?\)|<(https?:\/\/[^\s<>]+)>|(https?:\/\/[^\s<>]*[^\s<>.,;:!?)\]'"*_])|\*([^*\n]+)\*|_([^_\n]+)_/g;
   const parts: InlinePart[] = [];
   let from = 0;
   let match: RegExpExecArray | null;
@@ -197,7 +197,7 @@ export function parseSessionInline(text: string): InlinePart[] {
     const start = match.index;
     const end = start + match[0].length;
     if (
-      (match[3] || match[10]) &&
+      (match[4] || match[11]) &&
       (wordChar(text[start - 1]) || wordChar(text[end]))
     ) {
       // Retry one character later so a following standalone emphasis still matches.
@@ -206,15 +206,19 @@ export function parseSessionInline(text: string): InlinePart[] {
     }
     if (start > from)
       parts.push({ kind: "text", text: text.slice(from, start) });
-    if (match[1]) parts.push({ kind: "code", text: match[1] });
-    else if (match[2] || match[3])
-      parts.push({ kind: "bold", text: match[2] || match[3] });
-    else if (match[4])
-      parts.push({ kind: "link", text: match[4], url: match[5] || match[6] });
-    else if (match[7] || match[8]) {
-      const url = match[7] || match[8];
+    if (match[1]) {
+      let content = match[2];
+      if (content.length > 1 && content.startsWith(" ") && content.endsWith(" ") && content.trim())
+        content = content.slice(1, -1);
+      parts.push({ kind: "code", text: content });
+    } else if (match[3] || match[4])
+      parts.push({ kind: "bold", text: match[3] || match[4] });
+    else if (match[5])
+      parts.push({ kind: "link", text: match[5], url: match[6] || match[7] });
+    else if (match[8] || match[9]) {
+      const url = match[8] || match[9];
       parts.push({ kind: "link", text: url, url });
-    } else parts.push({ kind: "italic", text: match[9] || match[10] });
+    } else parts.push({ kind: "italic", text: match[10] || match[11] });
     from = end;
   }
   if (from < text.length) parts.push({ kind: "text", text: text.slice(from) });

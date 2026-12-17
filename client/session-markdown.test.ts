@@ -43,6 +43,15 @@ test("a ui fence parses to the code block the notice keys off, closed or streami
   });
 });
 
+test("multi-backtick code spans strip boundary padding", () => {
+  expect(parseSessionInline("Read `` `foo` `` and `plain`")).toEqual([
+    { kind: "text", text: "Read " },
+    { kind: "code", text: "`foo`" },
+    { kind: "text", text: " and " },
+    { kind: "code", text: "plain" },
+  ]);
+});
+
 test("links accept <angle> destinations with spaces, nested parens and titles", () => {
   const link = (text: string) => parseSessionInline(text)[0];
   expect(link("[验收](</Users/a/Search System/docs/D+1.md>)")).toEqual({

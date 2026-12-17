@@ -255,13 +255,20 @@ export class ConnectorService {
       if (!a.external) continue;
       const ref = a.external;
       const own = connections.find((c) => c.id === ref.connectionId);
-      const same =
-        own ||
-        connections.find((c) => {
+      let same = own;
+      if (!same) {
+        const candidates = connections.filter((c) => {
           if (familyOf(c.provider) !== familyOf(ref.provider)) return false;
           const found = recognizeUrl(a.target, c);
           return !!found && "key" in found && found.key === ref.key;
         });
+        // With several matching integrations, keep recognize's access-aware order instead of taking the first.
+        const found = candidates.length > 1 ? await this.recognize(a.target).catch(() => null) : null;
+        same =
+          (found && found.external.key === ref.key && familyOf(found.external.provider) === familyOf(ref.provider)
+            ? connections.find((c) => c.id === found.external.connectionId)
+            : undefined) || candidates[0];
+      }
       out.set(a.id, same ? { ...ref, connectionId: same.id, provider: same.provider } : null);
     }
     return out;
