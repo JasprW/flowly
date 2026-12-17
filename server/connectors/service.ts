@@ -257,17 +257,35 @@ export class ConnectorService {
       const own = connections.find((c) => c.id === ref.connectionId);
       let same = own;
       if (!same) {
-        const candidates = connections.filter((c) => {
-          if (familyOf(c.provider) !== familyOf(ref.provider)) return false;
+        const candidates = connections.flatMap((c) => {
+          if (familyOf(c.provider) !== familyOf(ref.provider)) return [];
           const found = recognizeUrl(a.target, c);
-          return !!found && "key" in found && found.key === ref.key;
+          return found && "key" in found && found.key === ref.key
+            ? [{ connection: c, item: { itemType: found.itemType, key: found.key } }]
+            : [];
         });
-        // With several matching integrations, keep recognize's access-aware order instead of taking the first.
-        const found = candidates.length > 1 ? await this.recognize(a.target).catch(() => null) : null;
-        same =
-          (found && found.external.key === ref.key && familyOf(found.external.provider) === familyOf(ref.provider)
-            ? connections.find((c) => c.id === found.external.connectionId)
-            : undefined) || candidates[0];
+        if (candidates.length === 1) same = candidates[0].connection;
+        else if (candidates.length > 1) {
+          // With several matching integrations, probe access without changing the
+          // cache or recording connection health. A summary fetch must not replace
+          // cached full content and its fingerprint (Notion sets updatedCoversContent:false).
+          for (const candidate of candidates) {
+            if (candidate.connection.authFailed) continue;
+            if ((this.blockedUntil.get(candidate.connection.id) || 0) > this.clock()) continue;
+            try {
+              await adapterFor(candidate.connection.provider).get(
+                candidate.connection,
+                this.fetchImpl,
+                candidate.item,
+                false,
+              );
+              same = candidate.connection;
+              break;
+            } catch (error) {
+              if (!(error instanceof ExternalError)) throw error;
+            }
+          }
+        }
       }
       out.set(a.id, same ? { ...ref, connectionId: same.id, provider: same.provider } : null);
     }

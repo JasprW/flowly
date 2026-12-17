@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { rm } from "node:fs/promises";
 import type { PaseoApi } from "@getpaseo/client";
 import { artifactContextLines } from "../../shared/artifacts";
+import { parseSessionInline } from "../../client/session-markdown";
 import { agentFixture } from "../agent-fixture";
 import { ArtifactService } from "../artifacts";
 import { BoardService } from "../service";
@@ -477,6 +478,60 @@ describe("Notion (CONNECTORS-SPEC §16)", () => {
     }
   });
 
+  test("replacement access probes skip an unavailable connection and keep the cached full detail", async () => {
+    const pages: FakePage[] = [
+      {
+        id: PAGE_1,
+        title: "Cached Page",
+        blocks: [{ id: "b1", type: "paragraph", paragraph: { rich_text: rt("Cached body.") } }],
+      },
+    ];
+    const good = notion(pages);
+    const unavailable = notion(pages, {}, { pageStatus: { [PAGE_1]: 503 } });
+    let available = true;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const auth = new Headers(init?.headers).get("Authorization");
+      if (auth === "Bearer ntn_a") return (available ? good : unavailable).fetchImpl(input, init);
+      if (auth === "Bearer ntn_b") return good.fetchImpl(input, init);
+      return notion([], {}, { authStatus: 401 }).fetchImpl(input, init);
+    };
+    let now = 1_000_000;
+    const service = await env.service(fetchImpl, () => now);
+    const first = await service.save({ provider: "notion", name: "A", baseUrl: base, secret: "ntn_a" });
+    const second = await service.save({ provider: "notion", name: "B", baseUrl: base, secret: "ntn_b" });
+    const link = `https://www.notion.so/Cached-Page-${PAGE_1.replace(/-/g, "")}`;
+    const artifact = {
+      id: "artifact-1",
+      target: link,
+      external: {
+        connectionId: "removed-connection",
+        provider: "notion" as const,
+        itemType: "page" as const,
+        key: PAGE_1,
+        remoteId: PAGE_1,
+      },
+    };
+
+    const initial = await service.locate([artifact]);
+    expect(initial.get(artifact.id)?.connectionId).toBe(first.id);
+    const ref = initial.get(artifact.id)!;
+    const complete = await service.detail(ref, true);
+    expect(complete.markdown).toContain("Cached body.");
+    expect(complete.stale).toBe(false);
+
+    available = false;
+    const relocated = await service.locate([artifact]);
+    expect(relocated.get(artifact.id)?.connectionId).toBe(second.id);
+    // locate must not turn the cached full entry into a summary-only entry.
+    const cached = await service.detail(ref);
+    expect(cached.stale).toBe(false);
+    expect(cached.fingerprint).toBe(complete.fingerprint);
+    now += 60_001;
+    const fallback = await service.detail(ref);
+    expect(fallback.stale).toBe(true);
+    expect(fallback.markdown).toContain("Cached body.");
+  });
+
   test("hosted attachment URL renewals keep fingerprint stable while preview shows fresh URL", async () => {
     const baseAttachment = "https://prod-files-secure.s3.us-west-2.amazonaws.com/ws-1/file-1/spec.pdf";
     const pages: FakePage[] = [
@@ -733,6 +788,12 @@ describe("Notion (CONNECTORS-SPEC §16)", () => {
     ]);
     const detail = await x.service.detail(refOf(x.connection.id, PAGE_1));
     expect(detail.markdown).toContain("Read `` `foo` `` and `plain`");
+    expect(parseSessionInline(detail.markdown.split("## Content\n\n")[1]!)).toEqual([
+      { kind: "text", text: "Read " },
+      { kind: "code", text: "`foo`" },
+      { kind: "text", text: " and " },
+      { kind: "code", text: "plain" },
+    ]);
   });
 
   test("escapes adjacent plain-text backticks so they cannot merge with a code delimiter", async () => {
@@ -745,6 +806,25 @@ describe("Notion (CONNECTORS-SPEC §16)", () => {
     ]);
     const detail = await x.service.detail(refOf(x.connection.id, PAGE_1));
     expect(detail.markdown).toContain("a\\`" + "`b`");
+    expect(parseSessionInline(detail.markdown.split("## Content\n\n")[1]!)).toEqual([
+      { kind: "text", text: "a`" },
+      { kind: "code", text: "b" },
+    ]);
+  });
+
+  test("previews an escaped single plain-text backtick without showing a slash", async () => {
+    const x = await connected([
+      {
+        id: PAGE_1,
+        title: "Plain tick",
+        blocks: [{ id: "b1", type: "paragraph", paragraph: { rich_text: rt("before`after") } }],
+      },
+    ]);
+    const detail = await x.service.detail(refOf(x.connection.id, PAGE_1));
+    expect(detail.markdown).toContain("before\\`after");
+    expect(parseSessionInline(detail.markdown.split("## Content\n\n")[1]!)).toEqual([
+      { kind: "text", text: "before`after" },
+    ]);
   });
 
   test("renders rich-text properties as Markdown and fingerprints link destinations", async () => {
@@ -877,6 +957,32 @@ describe("Notion (CONNECTORS-SPEC §16)", () => {
     expect(detail.markdown).toContain("…(truncated; read the rest at ");
     expect(detail.markdown).toContain("## Comments (not read)");
     expect(detail.markdown).toContain("does not have permission to read them");
+    expect(Buffer.byteLength(detail.markdown)).toBeLessThanOrEqual(64 * 1024);
+  });
+
+  test("keeps the partial-comments notice when the body forces Markdown truncation", async () => {
+    const created = (i: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString();
+    const many: FakeComment[] = Array.from({ length: 501 }, (_, i) => ({
+      id: `c-${i}`,
+      text: `Comment ${i}`,
+      created: created(i),
+    }));
+    const x = await connected(
+      [
+        {
+          id: PAGE_1,
+          title: "Huge page with comments",
+          blocks: [{ id: "b1", type: "paragraph", paragraph: { rich_text: rt("x".repeat(70_000)) } }],
+        },
+      ],
+      { [PAGE_1]: many },
+      { commentPageSize: 100 },
+    );
+    const detail = await x.service.detail(refOf(x.connection.id, PAGE_1), true);
+    expect(detail.truncated).toBe(true);
+    expect(detail.markdown).toContain("…(truncated; read the rest at ");
+    expect(detail.markdown).toContain("## Comments (partial: showing 20 of 500 loaded)");
+    expect(detail.markdown).toContain("…(more comments on Notion; read the rest at ");
     expect(Buffer.byteLength(detail.markdown)).toBeLessThanOrEqual(64 * 1024);
   });
 });

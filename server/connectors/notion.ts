@@ -748,6 +748,16 @@ export const notionAdapter: ConnectorAdapter = {
       const result = cut(main, summary.url, Math.max(1, limit - noticeBytes));
       return { markdown: result.markdown + unavailableNotice, truncated: true };
     }
+    if (commentsPartial) {
+      const partialNotice =
+        `\n\n## Comments (partial: showing ${comments.length} of ${totalComments} loaded)` +
+        `\n\n…(more comments on Notion; read the rest at ${summary.url})`;
+      if (Buffer.byteLength(main + partialNotice) > limit) {
+        const noticeBytes = Buffer.byteLength(partialNotice);
+        const result = cut(main, summary.url, Math.max(1, limit - noticeBytes));
+        return { markdown: result.markdown + partialNotice, truncated: true };
+      }
+    }
     const result = cut(main, summary.url, limit);
     return { markdown: result.markdown, truncated: result.truncated || truncatedBlocks || commentsPartial || commentsUnavailable };
   },
