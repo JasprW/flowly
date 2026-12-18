@@ -335,6 +335,8 @@ export class SearchService {
           ...(c.type ? { type: c.type } : {}),
           tags: tagValues(task),
           archived: c.archived,
+          // The revision is what flowly_edit_card takes as cardRevision (AGENT-CARD-EDIT-SPEC §1).
+          revision: task.revision,
           updatedAt: c.updatedAt,
           ...(summary ? { summary } : {}),
           hits: c.hits.map((h) => ({ source: h.source, snippet: h.snippet })),
