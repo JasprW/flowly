@@ -187,36 +187,129 @@ function wordChar(char: string | undefined) {
     (char === "_" || !/[\s\p{P}!-\/:-@[-^`{-~]/u.test(char))
   );
 }
+type CodeSpan = { start: number; end: number; part: InlinePart };
+
+// Code span runs have to be paired by exact length.  Indexing the runs by
+// length avoids repeatedly scanning to the end of the line for every
+// unmatched backtick (which made long, unpaired runs quadratic).
+function codeSpans(text: string): CodeSpan[] {
+  const spans: CodeSpan[] = [];
+  let lineStart = 0;
+  while (lineStart <= text.length) {
+    const newline = text.indexOf("\n", lineStart);
+    const lineEnd = newline === -1 ? text.length : newline;
+    const runs: { start: number; width: number }[] = [];
+    for (let i = lineStart; i < lineEnd; ) {
+      if (text[i] !== "`") {
+        i++;
+        continue;
+      }
+      let backslashes = 0;
+      for (let p = i - 1; p >= lineStart && text[p] === "\\"; p--) backslashes++;
+      if (backslashes % 2 === 1) {
+        i++;
+        continue;
+      }
+      let width = 0;
+      while (i + width < lineEnd && text[i + width] === "`") width++;
+      runs.push({ start: i, width });
+      i += width;
+    }
+    const byWidth = new Map<number, number[]>();
+    runs.forEach((run, index) => {
+      const same = byWidth.get(run.width);
+      if (same) same.push(index);
+      else byWidth.set(run.width, [index]);
+    });
+    let r = 0;
+    while (r < runs.length) {
+      const open = runs[r];
+      const same = byWidth.get(open.width)!;
+      let lo = 0;
+      let hi = same.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (same[mid] <= r) lo = mid + 1;
+        else hi = mid;
+      }
+      if (lo === same.length) {
+        r++;
+        continue;
+      }
+      const close = runs[same[lo]];
+      let content = text.slice(open.start + open.width, close.start);
+      if (
+        content.length > 1 &&
+        content.startsWith(" ") &&
+        content.endsWith(" ") &&
+        content.trim()
+      )
+        content = content.slice(1, -1);
+      spans.push({
+        start: open.start,
+        end: close.start + close.width,
+        part: { kind: "code", text: content },
+      });
+      r = same[lo] + 1;
+    }
+    if (newline === -1) break;
+    lineStart = newline + 1;
+  }
+  return spans;
+}
+
+function unescapeBackticks(text: string): string {
+  return text.split("\\`").join("`");
+}
+
 export function parseSessionInline(text: string): InlinePart[] {
+  const spans = codeSpans(text);
   const pattern =
-    /`([^`\n]+)`|\*\*([^*\n]+)\*\*|__([^_\n]+)__|\[([^\]\n]+)\]\((?:<([^>\n]+)>|((?:[^\s()]|\([^\s()]*\))+))(?:\s+"[^"\n]*")?\)|<(https?:\/\/[^\s<>]+)>|(https?:\/\/[^\s<>]*[^\s<>.,;:!?)\]'"*_])|\*([^*\n]+)\*|_([^_\n]+)_/g;
+    /\*\*([^*\n]+)\*\*|__([^_\n]+)__|\[([^\]\n]+)\]\((?:<([^>\n]+)>|((?:[^\s()]|\([^\s()]*\))+))(?:\s+"[^"\n]*")?\)|<(https?:\/\/[^\s<>]+)>|(https?:\/\/[^\s<>]*[^\s<>.,;:!?)\]'"*_])|\*([^*\n]+)\*|_([^_\n]+)_/g;
   const parts: InlinePart[] = [];
-  let from = 0;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(text))) {
-    const start = match.index;
-    const end = start + match[0].length;
-    if (
-      (match[3] || match[10]) &&
-      (wordChar(text[start - 1]) || wordChar(text[end]))
-    ) {
-      // Retry one character later so a following standalone emphasis still matches.
-      pattern.lastIndex = start + 1;
+  let cursor = 0;
+  let spanIndex = 0;
+  while (cursor < text.length) {
+    while (spanIndex < spans.length && spans[spanIndex].start < cursor) spanIndex++;
+    const code = spans[spanIndex];
+    pattern.lastIndex = cursor;
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(text))) {
+      const start = match.index;
+      const end = start + match[0].length;
+      if ((match[2] || match[9]) && (wordChar(text[start - 1]) || wordChar(text[end]))) {
+        // Retry one character later so a following standalone emphasis still matches.
+        pattern.lastIndex = start + 1;
+        continue;
+      }
+      break;
+    }
+    if (code && (!match || code.start < match.index)) {
+      if (code.start > cursor)
+        parts.push({ kind: "text", text: unescapeBackticks(text.slice(cursor, code.start)) });
+      parts.push(code.part);
+      cursor = code.end;
+      spanIndex++;
       continue;
     }
-    if (start > from)
-      parts.push({ kind: "text", text: text.slice(from, start) });
-    if (match[1]) parts.push({ kind: "code", text: match[1] });
-    else if (match[2] || match[3])
-      parts.push({ kind: "bold", text: match[2] || match[3] });
-    else if (match[4])
-      parts.push({ kind: "link", text: match[4], url: match[5] || match[6] });
-    else if (match[7] || match[8]) {
-      const url = match[7] || match[8];
+    if (!match) break;
+    if (match.index > cursor)
+      parts.push({ kind: "text", text: unescapeBackticks(text.slice(cursor, match.index)) });
+    if (match[1] || match[2])
+      parts.push({ kind: "bold", text: unescapeBackticks(match[1] || match[2]) });
+    else if (match[3])
+      parts.push({
+        kind: "link",
+        text: unescapeBackticks(match[3]),
+        url: match[4] || match[5],
+      });
+    else if (match[6] || match[7]) {
+      const url = match[6] || match[7];
       parts.push({ kind: "link", text: url, url });
-    } else parts.push({ kind: "italic", text: match[9] || match[10] });
-    from = end;
+    } else parts.push({ kind: "italic", text: unescapeBackticks(match[8] || match[9]) });
+    cursor = match.index + match[0].length;
   }
-  if (from < text.length) parts.push({ kind: "text", text: text.slice(from) });
+  if (cursor < text.length)
+    parts.push({ kind: "text", text: unescapeBackticks(text.slice(cursor)) });
   return parts;
 }
