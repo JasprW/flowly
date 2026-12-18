@@ -9,6 +9,7 @@
 ## Open Markdown file links in Paseo — 2026-12-18
 
 - File links in agent replies, card descriptions and local Markdown artifacts open in the card's Paseo workspace using the public file panel API available from 0.19. Clients without the API still copy paths for links they previously recognized. See [SESSION-UX-SPEC](SESSION-UX-SPEC.md#local-file-links).
+- Review follow-up covers decoded copy paths for localhost and Windows file URLs, named Markdown fragments, and line hints on extensionless filenames.
 - The existing link is the entry point, so no welcome tour item or tip is needed. This action needs no heartbeat field.
 - Typecheck, the full suite and the Paseo browser checks are recorded in [file link verification](verification/local-file-links.md).
 

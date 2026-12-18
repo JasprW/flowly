@@ -48,6 +48,8 @@ export function WorkspaceFileLinks({ layout, navigation, hostId, workspaceId, ch
 }
 
 const absolute = /^(?:\/|~\/|[a-z]:[\\/])/i;
+// These URI schemes can have a numeric body, which resembles a filename and line.
+const opaqueUri = /^(?:https?|tel|sms|mailto|callto|facetime(?:-audio)?|geo|urn|javascript|vbscript|data|blob|about|file|paseo):/i;
 
 function decodePath(path: string) {
   try {
@@ -61,23 +63,23 @@ function decodePath(path: string) {
 export function localFileLink(href: string, directory?: string): { copyPath: string; target?: FileTarget } | null {
   const fileUrl = /^file:\/\//i.test(href);
   const raw = fileUrl ? href.slice("file://".length) : href;
-  const copyPath = fileUrl ? decodePath(raw) : absolute.test(raw) ? raw : null;
-  const copyOnly = copyPath ? { copyPath } : null;
-  if (directory === undefined) return copyOnly;
-
   const pathWithLocation = fileUrl
     ? raw.replace(/^localhost(?=\/)/i, "").replace(/^\/(?=[a-z]:\/)/i, "")
     : raw;
-  const fragment = /#L(\d+)(?:C\d+)?(?:-L?(\d+)(?:C\d+)?)?$/i.exec(pathWithLocation);
-  const location = fragment ?? /:(\d+)(?::\d+)?(?:-(\d+)(?::\d+)?)?$/.exec(pathWithLocation);
-  const path = pathWithLocation.slice(0, location?.index);
-  if (!path || path.startsWith("#") || path.startsWith("//")) return copyOnly;
+  const copyPath = fileUrl ? decodePath(pathWithLocation) : absolute.test(raw) ? raw : null;
+  const copyOnly = copyPath ? { copyPath } : null;
+  if (directory === undefined) return copyOnly;
+
+  const fragmentAt = pathWithLocation.indexOf("#");
+  const withoutFragment = fragmentAt === -1 ? pathWithLocation : pathWithLocation.slice(0, fragmentAt);
+  const fragment = fragmentAt === -1 ? "" : pathWithLocation.slice(fragmentAt + 1);
+  const colonLocation = /:(\d+)(?::\d+)?(?:-(\d+)(?::\d+)?)?$/.exec(withoutFragment);
+  const location = /^L(\d+)(?:C\d+)?(?:-L?(\d+)(?:C\d+)?)?$/i.exec(fragment) ?? colonLocation;
+  const path = withoutFragment.slice(0, colonLocation?.index);
+  if (!path || path.startsWith("//")) return copyOnly;
   const isAbsolute = absolute.test(path);
   if (fileUrl && !isAbsolute) return copyOnly;
-  // A bare filename with a line suffix (README.md:12) can look like a URL scheme.
-  const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(raw);
-  const filenameWithLine = !!location && path.includes(".") && !path.includes(":");
-  if (!isAbsolute && hasScheme && !filenameWithLine) return null;
+  if (!isAbsolute && (opaqueUri.test(raw) || /^[a-z][a-z0-9+.-]*:/i.test(path))) return null;
 
   const decoded = decodePath(path);
   const target: FileTarget = { path: isAbsolute ? decoded : directory + decoded };
