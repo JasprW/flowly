@@ -6,6 +6,13 @@
 
 # Implementation progress
 
+## Open Markdown file links in Paseo — 2026-12-18
+
+- File links in agent replies, card descriptions and local Markdown artifacts open in the card's Paseo workspace using the public file panel API available from 0.19. Clients without the API still copy paths for links they previously recognized. See [SESSION-UX-SPEC](SESSION-UX-SPEC.md#local-file-links).
+- Review follow-up covers decoded copy paths for localhost and Windows file URLs, named Markdown fragments, and line hints on extensionless filenames.
+- The existing link is the entry point, so no welcome tour item or tip is needed. This action needs no heartbeat field.
+- Typecheck, the full suite and the Paseo browser checks are recorded in [file link verification](verification/local-file-links.md).
+
 ## New task instruction images (card "first Instruction无法插入图片") — 2026-12-02
 
 - Report: New task's Instruction field took no images (on 2026-11-13 they had been merged into the description). User decision 2026-12-02: bring them back beside the description images. Spec: [CARD-IMAGES-SPEC](CARD-IMAGES-SPEC.md) §4.2, [FORM-DRAFTS-SPEC](FORM-DRAFTS-SPEC.md) §2.1, [SESSION-PANE-SPEC](SESSION-PANE-SPEC.md) §6.

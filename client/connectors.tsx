@@ -21,6 +21,7 @@ import {
 import { boardViewSettings, boardViewValues } from "../shared/settings";
 import { Modal } from "./modal";
 import { SessionMarkdown } from "./session-content";
+import { FileLinkContext } from "./file-links";
 import { boardKey } from "./queries";
 import { useStableCallback } from "./stable";
 import { SettingRow, SettingsGroup, SettingsPage } from "./settings-ui";
@@ -495,7 +496,9 @@ export function ExternalPreview({ artifact, onClose }: { artifact: Artifact; onC
                     {t("{service} is unreachable; showing the copy from {time}.", { service: familyNames[family], time: relativeTime(data.fetchedAt) })}
                   </Notice>
                 )}
-                <SessionMarkdown text={data.markdown} />
+                <FileLinkContext.Provider value={null}>
+                  <SessionMarkdown text={data.markdown} />
+                </FileLinkContext.Provider>
               </View>
             ) : null}
           </View>
