@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from "react";
+import { memo, useContext, useMemo, useState } from "react";
 import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { openExternalUrl } from "@getpaseo/plugin/client";
 import { Icon, copyText, useToast } from "@getpaseo/plugin/client/react-native";
@@ -10,20 +10,9 @@ import {
   type MarkdownBlock,
 } from "./session-markdown";
 import { Chevron, Collapse } from "./disclosure";
+import { FileLinkContext, localFileLink } from "./file-links";
 import { Label, noFocusRing, useTheme } from "./ui";
 import { t } from "../shared/i18n";
-
-/** A local file cannot be opened from a plugin, so pressing its link copies the absolute path. */
-function localPath(url: string) {
-  const file = /^file:\/\//i.test(url);
-  const raw = file ? url.replace(/^file:\/\//i, "") : url;
-  if (!file && !/^(\/|~\/|[A-Za-z]:[\\/])/.test(raw)) return null;
-  try {
-    return file ? decodeURIComponent(raw) : raw;
-  } catch {
-    return raw;
-  }
-}
 
 const mono = Platform.OS === "ios" ? "Menlo" : "monospace";
 
@@ -41,6 +30,7 @@ const Inline = memo(function Inline({
 }) {
   const { colors } = useTheme();
   const toast = useToast();
+  const fileLinks = useContext(FileLinkContext);
   const [linkError, setLinkError] = useState(false);
   const parts = useMemo(() => parseSessionInline(text), [text]);
   return (
@@ -69,10 +59,10 @@ const Inline = memo(function Inline({
         }}
       >
         {parts.map((part, index) => {
-          const path = part.kind === "link" ? localPath(part.url!) : null;
-          const link =
-            part.kind === "link" &&
-            (!!path || /^https?:\/\//i.test(part.url || ""));
+          const url = part.kind === "link" ? part.url : undefined;
+          const external = !!url && /^https?:\/\//i.test(url);
+          const file = url && !external ? localFileLink(url, fileLinks ? fileLinks.directory ?? "" : undefined) : null;
+          const link = external || !!file;
           return (
             <Text
               key={index}
@@ -80,18 +70,19 @@ const Inline = memo(function Inline({
               onPress={
                 link
                   ? () => {
-                      if (path)
-                        void copyText(path).then(
+                      setLinkError(false);
+                      if (file) {
+                        if (file.target && fileLinks?.open(file.target)) return;
+                        void copyText(file.copyPath).then(
                           () =>
                             toast.show(t("Path copied"), {
                               variant: "success",
                             }),
                           () => setLinkError(true),
                         );
-                      else
-                        void openExternalUrl(part.url!).catch(() =>
-                          setLinkError(true),
-                        );
+                      } else if (url) {
+                        void openExternalUrl(url).catch(() => setLinkError(true));
+                      }
                     }
                   : undefined
               }
