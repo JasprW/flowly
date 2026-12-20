@@ -60,6 +60,8 @@ export function MoveTaskDialog({
     } catch (e) {
       setError(message(e));
       setPending(false);
+      // A stale revision or a new blocker: read the check again, keeping the chosen project and lane.
+      void check.refetch();
     }
   }
   return (

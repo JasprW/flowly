@@ -12,6 +12,8 @@ export type MoveFollowers = {
   moveNotes: (taskId: string, from: string, to: string) => Promise<{ notes: number; items: number; kept: number }>;
   moveFlow: (from: string, to: string, taskId: string) => Promise<unknown>;
   afterMove: () => Promise<unknown>;
+  /** A finished-card memory review of the card is running or waiting: its notes would land in the old project. */
+  reviewing: (taskId: string) => boolean;
 };
 
 /** Move a card to another project (TASK-MOVE-PROJECT-SPEC). */
@@ -30,6 +32,7 @@ export class TaskMover {
     const blockers = task.workspaceId.startsWith("unbound-") ? [] : [...(await this.wrapups.check(id, paseo, "delete")).blockers];
     if (task.review?.state === "running" || task.reviewWaiting)
       blockers.push("An automatic review of this card is running. Wait for it to finish first.");
+    if (this.followers.reviewing(id)) blockers.push("A memory review of this card is running. Wait for it to finish first.");
     return blockers;
   }
 

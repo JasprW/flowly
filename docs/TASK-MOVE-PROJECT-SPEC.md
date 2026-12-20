@@ -18,8 +18,8 @@ Title: “Move “<title>” to another project?”. On open the dialog calls `t
 - **Lane**: the target project's enabled lanes. The default is the card's current status when that lane is enabled in the target, otherwise the target's first enabled lane.
 - **What moves** (one line each, shown only when not zero): ideas, memory notes; links removed. When some memory notes stay behind because other cards also sourced them, a line says how many stay.
 - **Workspace**: when the target does not contain the workspace directory, one line says: “The card leaves its workspace. Its sessions stay in Paseo under the old project and are no longer listed on the card.” When the target contains it, nothing is shown, because the binding is kept.
-- **Blockers** (shown, *Move* disabled): a running or initializing session, or one with background tasks still running, in the card's workspace (same rule as the wrap-up preflight, MULTITASK-SPEC); an automatic review running or waiting on the card.
-- Buttons: *Cancel* / *Move*. Errors keep the dialog open with the message. On success the dialog closes, the drawer (when it showed the card) closes, and a native toast says “Moved to <project>”.
+- **Blockers** (shown, *Move* disabled): a running or initializing session, or one with background tasks still running, in the card's workspace (same rule as the wrap-up preflight, MULTITASK-SPEC); an automatic review running or waiting on the card; a finished-card memory review of the card running or waiting (its notes would otherwise land in the old project).
+- Buttons: *Cancel* / *Move*. Errors keep the dialog open with the message and read the check again (a stale revision or new blocker), keeping the chosen project and lane. On success the dialog closes, the drawer (when it showed the card) closes, and a native toast says “Moved to <project>”.
 
 ## 3. Server
 
@@ -39,9 +39,9 @@ The handler runs the same checks as the preflight, then:
    - `assertBoardInvariants` runs as for every write: the workspace binding stays unique, and `sourcePath`/`repoPaths` stay inside the target repos.
 5. **After the commit** (each step logged with `logFailure` on error; a failure does not undo the move):
    - Guardrails (`guardrails.json`, GUARDRAILS-SPEC): every note whose `source.taskId` and `sources[].taskId` name only this card gets the target `projectId`. If such a note is pinned and the target is at its pin limit, it moves unpinned. The card's own items, clues and errors also get the target `projectId`. Guidelines and commands stay with the old project, because they are that project's review rules. Then `displaceNotes` runs for the target, so the target keeps within its note limit.
-   - Flow log: the card's lines move from `flow/<source>.jsonl` to `flow/<target>.jsonl`. They are first copied to `removed/task-<id>-flow-moved-<time>.jsonl`, then appended to the target, and the source is rewritten without them.
+   - Flow log: the card's lines move from `flow/<source>.jsonl` to `flow/<target>.jsonl`. They are first copied to `removed/task-<id>-flow-moved-<time>.jsonl`, then appended to the target, and the source is rewritten without them. Every other line of the source, unreadable ones included, is kept as it was.
    - Workflow insights are unchanged: the command log and findings stay with the old project as its history.
-   - Tool contexts are pruned (`tools.pruneContexts`). A session still holding the card's old workspace identity has its writes refused, the same as after a rebind.
+   - Tool contexts are pruned (`tools.pruneContexts`): a session binding whose workspace is no longer its card's is deleted, so a detached card's old sessions stop being Kanban-managed (no lifecycle events, status rules or memory clues from their turns, and their tool calls fail).
    - Project-folder snapshots of both projects are rewritten by the commit hook.
 6. **Unchanged**: summaries, card images, session reads and form drafts are keyed by card.
 

@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { appendFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PaseoApi } from "@getpaseo/client";
@@ -136,8 +136,11 @@ test("flow log: the card's lines leave the source log and join the target's", as
   const flow = new FlowLog(root);
   const ev = (id: string, taskId: string) => ({ id, at, taskId, actor: "human" as const, action: "created" });
   await flow.append([ev("1", "a"), ev("2", "b")], { tasks: [card("a", "p"), card("b", "p")] });
+  await appendFile(flow.path("p"), "{not json\n");
   expect(await flow.moveTask("p", "q", "a")).toBe(1);
   expect((await flow.read("p")).map((e) => e.id)).toEqual(["2"]);
+  // An unreadable line of the source stays as it was.
+  expect(await readFile(flow.path("p"), "utf8")).toContain("{not json\n");
   expect((await flow.read("q")).map((e) => e.id)).toEqual(["1"]);
 });
 
@@ -161,6 +164,7 @@ test("TaskMover: preflight counts and blockers; the move keeps a workspace insid
     moveNotes: vi.fn(async () => ({ notes: 2, items: 0, kept: 1 })),
     moveFlow: vi.fn(async () => 1),
     afterMove: vi.fn(async () => undefined),
+    reviewing: vi.fn(() => false),
   };
   let blockers: string[] = ["1 session is still running. Stop or wait for it first."];
   const mover = new TaskMover(store, { check: async () => ({ blockers }) } as never, followers);
@@ -169,6 +173,8 @@ test("TaskMover: preflight counts and blockers; the move keeps a workspace insid
   await expect(mover.move({ id: "a", revision: 3, projectId: "q", status: "todo" }, paseoWith(root))).rejects.toThrow("still running");
   expect((await store.read()).tasks.find((t) => t.id === "a")!.projectId).toBe("p");
   blockers = [];
+  followers.reviewing.mockReturnValueOnce(true);
+  expect((await mover.check("a", paseoWith(root))).blockers).toEqual(["A memory review of this card is running. Wait for it to finish first."]);
   const moved = await mover.move({ id: "a", revision: 3, projectId: "q", status: "todo" }, paseoWith(root));
   expect(moved).toMatchObject({ projectId: "q", detached: false, moved: { ideas: 1, notes: 2, items: 0 }, notesKept: 1, linksRemoved: 1 });
   expect((await store.read()).tasks.find((t) => t.id === "a")!.workspaceId).toBe("w-a");
@@ -184,6 +190,7 @@ test("TaskMover: a follower failure does not undo the move", async () => {
     moveNotes: async () => { throw new Error("disk"); },
     moveFlow: async () => 0,
     afterMove: async () => undefined,
+    reviewing: () => false,
   });
   const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
   const moved = await mover.move({ id: "a", revision: 3, projectId: "q", status: "in_review" }, paseoWith(null));

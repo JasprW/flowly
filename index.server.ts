@@ -682,6 +682,7 @@ export default function contribute(host: PluginServerContext) {
     moveNotes: (taskId, from, to) => memory.moveTask(taskId, from, to),
     moveFlow: (from, to, taskId) => flow.moveTask(from, to, taskId),
     afterMove: () => tools.pruneContexts(),
+    reviewing: (taskId) => memory.isRunning(taskId),
   });
   server.handle(rpc.moveTaskProjectCheck, (input, { paseo }) => mover.check(input.id, paseo));
   server.handle(rpc.moveTaskProject, (input, { paseo }) => mover.move(input, paseo));

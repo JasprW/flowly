@@ -113,25 +113,47 @@ export class FlowLog {
       return backup;
     });
   }
-  /** Card moved to another project (TASK-MOVE-PROJECT-SPEC §3.5): its lines join the target's log and leave the source's (copied to `removed/` first). */
+  /**
+   * Card moved to another project (TASK-MOVE-PROJECT-SPEC §3.5): its lines join the target's log and leave the source's
+   * (copied to `removed/` first). Every other line of the source, unreadable ones included, is kept as it was.
+   */
   moveTask(from: string, to: string, taskId: string, now = new Date()) {
     return this.queue(async () => {
-      const all = await this.load(from);
-      const moving = all.filter((e) => e.taskId === taskId);
+      let text: string;
+      try {
+        text = await readFile(this.path(from), "utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return 0;
+        throw error;
+      }
+      const moving: FlowEntry[] = [];
+      const kept: string[] = [];
+      for (const line of text.split("\n")) {
+        if (!line.trim()) continue;
+        let parsed: FlowEntry | null = null;
+        try {
+          const result = flowEntrySchema.safeParse(JSON.parse(line));
+          if (result.success) parsed = result.data;
+        } catch {
+          // an unreadable line stays in the source
+        }
+        if (parsed?.taskId === taskId) moving.push(parsed);
+        else kept.push(line);
+      }
       if (!moving.length) return 0;
       const removedFolder = join(this.directory, "removed");
       await mkdir(removedFolder, { recursive: true, mode: 0o700 });
       await writeFile(join(removedFolder, `task-${safeId(taskId)}-flow-moved-${stamp(now)}.jsonl`), moving.map((e) => JSON.stringify(e) + "\n").join(""), { mode: 0o600, flag: "wx" });
       await this.write(to, moving);
-      const kept = all.filter((e) => e.taskId !== taskId);
       const temporary = `${this.path(from)}.${randomUUID()}.tmp`;
       try {
-        await writeFile(temporary, kept.map((e) => JSON.stringify(e) + "\n").join(""), { mode: 0o600 });
+        await writeFile(temporary, kept.map((line) => line + "\n").join(""), { mode: 0o600 });
         await rename(temporary, this.path(from));
       } finally {
         await unlink(temporary).catch(() => undefined);
       }
-      this.known.set(from, new Set(kept.map((e) => e.id)));
+      const ids = this.known.get(from);
+      if (ids) for (const e of moving) ids.delete(e.id);
       return moving.length;
     });
   }
