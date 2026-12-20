@@ -64,6 +64,8 @@ daemon 行为（逐条读代码确认）：
 
 1. `before("agent.session_open")`（`server/session-open.ts`）：对已绑定（有 context 文件）、未归档卡片、`purpose: "interactive"` 的 session，除现有环境变量外，返回 `mcpServers: { ...request.mcpServers, flowly: <url + Bearer> }`（`ToolServer.sessionLaunch` 决定给不给）。
 2. 新建 session 不再把 `flowly` 写进创建配置；身份仍在创建前预分配（`tools.prepare-session` 不变），MCP 由第一次打开时的 hook 加上。
+   - 卡片首次创建看板会话、建卡后启动首个看板会话，直接由 `tools.prepare-session` 校验卡片、项目和工作区并生成指令，省去前置 `tasks.context`。准备失败时停止创建。
+   - 普通会话仍从 `tasks.context` 取得指令。新建会话表单重试先重新检查上下文，再查找已预分配的会话。仅恢复同工作区的未归档会话，不重发首条指令。
 3. “Send Kanban work instructions” 加入的 session（`tools.prepare-existing`），在确认 provider 接受 MCP server 之后才记 `launch-mcp`（见 §4.3 第 2 条）：
    - 已记 `mcp` 或 `launch-mcp`：不再处理。
    - `idle`：先记 `launch-mcp`，再 `reload()` 让 hook 加上 MCP。reload 后的快照（此时 agent 已加载）报告 `supportsMcpServers: true` 才保留；reload 失败或不支持就去掉 `launch-mcp`，失败记 `logFailure`，照常返回。

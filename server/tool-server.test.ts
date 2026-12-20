@@ -306,6 +306,13 @@ test("loopback host/origin/credential guards and scoped request validation", asy
   });
   expect(oversized.status).toBeGreaterThanOrEqual(400);
 });
+test("session preparation rejects an archived card without a client context preflight", async () => {
+  const x = await setup();
+  await x.store.mutate((board) => { board.tasks[0].archivedAt = new Date().toISOString(); });
+  await expect(x.server.prepareSession("t", "operation", x.paseo))
+    .rejects.toMatchObject({ code: "RESOURCE_UNAVAILABLE" });
+});
+
 test("prepared ID and scoped files are stable, selected existing actor verified", async () => {
   const x = await setup();
   const [a, b] = await Promise.all([
