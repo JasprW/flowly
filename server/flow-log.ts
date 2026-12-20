@@ -18,6 +18,8 @@ export class FlowLog {
   private known = new Map<string, Set<string>>();
   /** Deleted cards and removed projects: a stale board read must not bring them back. */
   private forgotten = new Set<string>();
+  /** Logs whose last append failed: the next one re-reads their ids and starts on a new line. */
+  private torn = new Set<string>();
   constructor(readonly directory: string) {}
   get folder() {
     return join(this.directory, "flow");
@@ -68,7 +70,20 @@ export class FlowLog {
     const fresh = events.filter((e) => !ids.has(e.id) && !this.forgotten.has(e.taskId));
     if (!fresh.length) return 0;
     await mkdir(this.folder, { recursive: true, mode: 0o700 });
-    await appendFile(this.path(projectId), fresh.map((e) => JSON.stringify(e) + "\n").join(""), { mode: 0o600 });
+    // After a failed append the file may end in a torn line: start on a new line, and re-read which ids made it.
+    let lead = "";
+    if (this.torn.has(projectId)) {
+      const text = await readFile(this.path(projectId), "utf8").catch(() => "");
+      if (text && !text.endsWith("\n")) lead = "\n";
+    }
+    try {
+      await appendFile(this.path(projectId), lead + fresh.map((e) => JSON.stringify(e) + "\n").join(""), { mode: 0o600 });
+    } catch (error) {
+      this.torn.add(projectId);
+      this.known.delete(projectId);
+      throw error;
+    }
+    this.torn.delete(projectId);
     for (const e of fresh) ids.add(e.id);
     return fresh.length;
   }

@@ -506,10 +506,13 @@ export class MemoryService {
     const dropped: string[] = [];
     // The card may have moved to another project while its review ran: its notes follow it (TASK-MOVE-PROJECT-SPEC §3.5).
     const projectId = candidates.length && m ? (await this.board.read()).tasks.find((t) => t.id === taskId)?.projectId || m.project.id : "";
+    const here = m && projectId !== m.project.id ? new Set((await this.store.read()).entries.filter((e) => e.projectId === projectId).map((e) => e.id)) : null;
     for (const c of candidates) {
       if (!m) break;
       try {
-        added.push(await this.propose({ ...c, projectId, taskId, by: "retro", evidence: c.evidence || undefined }));
+        // A note it would replace stayed in the old project: keep the candidate as a new note instead.
+        const foreign = !!c.supersedes && !!here && !here.has(c.supersedes);
+        added.push(await this.propose({ ...c, ...(foreign ? { supersedes: undefined } : {}), projectId, taskId, by: "retro", evidence: c.evidence || undefined }));
       } catch (e) {
         if (e instanceof MemoryError && e.code === "MEMORY_DUPLICATE") continue;
         dropped.push(e instanceof Error ? e.message : String(e));
@@ -519,7 +522,7 @@ export class MemoryService {
       state.retros = state.retros.filter((r) => r.taskId !== taskId);
       state.retros.push({ taskId, at: this.iso(), ...(m?.latestId ? { summaryId: m.latestId } : {}), ...(m?.clueAt ? { clueAt: m.clueAt } : {}) });
       state.errors = state.errors.filter((e) => e.taskId !== taskId);
-      if (dropped.length && m) state.errors.push({ taskId, projectId: m.project.id, at: this.iso(), message: `${dropped.length} suggestion(s) not kept: ${dropped[0]}`.slice(0, 500) });
+      if (dropped.length && m) state.errors.push({ taskId, projectId: projectId || m.project.id, at: this.iso(), message: `${dropped.length} suggestion(s) not kept: ${dropped[0]}`.slice(0, 500) });
       // Clues stay 30 days after a review, for a rerun.
       const cutoff = this.now() - memoryLimits.clueDays * DAY_MS;
       const reviewed = new Set(state.retros.filter((r) => Date.parse(r.at) < cutoff).map((r) => r.taskId));
