@@ -91,6 +91,7 @@ function TaskDrawerView({
   onClose,
   onEdit,
   onDelete,
+  onMove,
   onCreateFromIdea,
   onLink,
   onFollowUp,
@@ -124,6 +125,7 @@ function TaskDrawerView({
   onEdit(): void;
   /** Opens the permanent-delete confirmation (archived cards only). */
   onDelete?(): void;
+  onMove?(): void;
   /** Opens the new-task form prefilled from an idea (IDEAS-SPEC §6). */
   onCreateFromIdea?(idea: Idea): void;
   /** Opens "Link to a card…" for this card (CARD-LINKS-SPEC §5.4). */
@@ -508,6 +510,9 @@ function TaskDrawerView({
           task.archivedAt ? t("Card restored") : t("Card archived"),
         ),
     },
+    ...(onMove
+      ? [{ id: "move-project", label: t("Move to project…"), icon: "FolderOpen", disabled: sending || !!project.archivedAt || !!task.archivedAt, onPress: onMove }]
+      : []),
     ...(onDelete
       ? [{ id: "delete", label: t("Delete permanently…"), icon: "Trash2", danger: true, disabled: sending || !!project.archivedAt, onPress: onDelete }]
       : []),

@@ -1477,5 +1477,17 @@ const catalog: Catalog = {
   "Agent ID copied": "에이전트 ID를 복사했습니다",
   "Copy session ID": "세션 ID 복사",
   "Session ID copied": "세션 ID를 복사했습니다",
+  "Move to project…": "프로젝트로 이동…",
+  "Move “{title}” to another project?": "“{title}”을(를) 다른 프로젝트로 이동할까요?",
+  "Lane": "레인",
+  "Checking the card…": "카드를 확인하는 중…",
+  "{n} ideas move with it.": "아이디어 {n}개가 함께 이동합니다.",
+  "{n} memory notes move with it.": "메모리 노트 {n}개가 함께 이동합니다.",
+  "{n} memory notes stay: other cards also learned them.": "메모리 노트 {n}개는 남습니다: 다른 카드도 이 노트를 배웠습니다.",
+  "{n} links to cards of this project are removed.": "이 프로젝트 카드와의 링크 {n}개가 제거됩니다.",
+  "The card leaves its workspace. Its sessions stay in Paseo under the old project and are no longer listed on the card.": "카드가 워크스페이스에서 분리됩니다. 세션은 Paseo의 이전 프로젝트에 남고 카드에는 더 이상 표시되지 않습니다.",
+  "Moving…": "이동하는 중…",
+  "Move": "이동",
+  "Moved to {project}": "{project}(으)로 이동했습니다",
 };
 export default catalog;

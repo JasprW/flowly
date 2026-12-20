@@ -41,7 +41,7 @@ import { backgroundWorkspaces, type BackgroundWorkspaces } from "./background-wo
 import { daemonRemoveAgent, type RemoveAgent } from "./summarizer-remove";
 import { logFailure } from "./error-report";
 import { BackgroundJobs } from "./background-jobs";
-import { displaceNotes, guardrailsStore, memoryOn, pruneArchived, removeProjectGuardrails, removeTaskGuardrails, type GuardrailsStore } from "./guardrails";
+import { displaceNotes, guardrailsStore, memoryOn, pruneArchived, moveTaskGuardrails, movingNotes, removeProjectGuardrails, removeTaskGuardrails, type GuardrailsStore } from "./guardrails";
 
 export { memoryOn, setMemoryEverywhere } from "./guardrails";
 
@@ -274,6 +274,15 @@ export class MemoryService {
   /** Card deleted (GUARDRAILS-SPEC §3.5): its items and clues go (backed up); notes and guidelines stay. */
   removeTask(taskId: string) {
     return removeTaskGuardrails(this.store, taskId, this.iso());
+  }
+  /** Card moved to another project (TASK-MOVE-PROJECT-SPEC §3.5). */
+  moveTask(taskId: string, from: string, to: string) {
+    return moveTaskGuardrails(this.store, taskId, from, to, this.iso());
+  }
+  /** The notes a move would take and leave (TASK-MOVE-PROJECT-SPEC §2). */
+  async movingNotes(taskId: string, projectId: string) {
+    const { move, kept } = movingNotes((await this.store.read()).entries, projectId, taskId);
+    return { notes: move.length, kept };
   }
   /** Project Remove (§3.5): everything of the project, backed up first. */
   removeProject(projectId: string, taskIds: ReadonlySet<string>) {

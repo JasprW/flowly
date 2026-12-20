@@ -1477,5 +1477,17 @@ const catalog: Catalog = {
   "Agent ID copied": "已复制 Agent ID",
   "Copy session ID": "复制会话 ID",
   "Session ID copied": "已复制会话 ID",
+  "Move to project…": "移到项目…",
+  "Move “{title}” to another project?": "将“{title}”移到另一个项目？",
+  "Lane": "泳道",
+  "Checking the card…": "正在检查卡片…",
+  "{n} ideas move with it.": "{n} 个想法随卡片移动。",
+  "{n} memory notes move with it.": "{n} 条记忆随卡片移动。",
+  "{n} memory notes stay: other cards also learned them.": "{n} 条记忆保留在原项目：其他卡片也学到了它们。",
+  "{n} links to cards of this project are removed.": "将移除与本项目卡片的 {n} 个链接。",
+  "The card leaves its workspace. Its sessions stay in Paseo under the old project and are no longer listed on the card.": "卡片将离开它的工作区。它的会话仍留在 Paseo 的原项目下，不再显示在卡片上。",
+  "Moving…": "正在移动…",
+  "Move": "移动",
+  "Moved to {project}": "已移到 {project}",
 };
 export default catalog;

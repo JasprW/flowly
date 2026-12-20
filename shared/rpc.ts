@@ -31,6 +31,7 @@ import {
   projectRemoval,
   taskInput,
   taskDeletion,
+  taskProjectMove,
   taskEdit,
   taskTagsEdit,
   taskPlacement,
@@ -438,6 +439,35 @@ export const deleteTask = defineRpc({
     backup: z.string(),
     /** Set when `archive` was requested. */
     archived: z.object({ sessions: z.number().int(), workspace: z.boolean() }).optional(),
+  }),
+});
+/** What moving a card to each other project would do, and what blocks it (TASK-MOVE-PROJECT-SPEC §2). */
+export const moveTaskProjectCheck = defineRpc({
+  name: "tasks.move-project-check",
+  input: z.strictObject({ id: z.string().min(1).max(200) }),
+  output: z.object({
+    taskId: z.string(),
+    revision: z.number().int(),
+    blockers: z.array(z.string()),
+    ideas: z.number().int(),
+    notes: z.number().int(),
+    notesKept: z.number().int(),
+    links: z.number().int(),
+    targets: z.array(z.object({ projectId: z.string(), title: z.string(), detach: z.boolean() })),
+  }),
+});
+export const moveTaskProject = defineRpc({
+  name: "tasks.move-project",
+  input: taskProjectMove,
+  output: z.object({
+    id: z.string(),
+    projectId: z.string(),
+    status: z.string(),
+    detached: z.boolean(),
+    moved: z.object({ ideas: z.number().int(), notes: z.number().int(), items: z.number().int() }),
+    notesKept: z.number().int(),
+    linksRemoved: z.number().int(),
+    backup: z.string(),
   }),
 });
 export const moveTask = defineRpc({

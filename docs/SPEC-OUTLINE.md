@@ -1,5 +1,7 @@
 # Paseo Kanban Plugin：Spec 大纲与路线图
 
+2026-12-20 卡片移到其他项目（已实现，分支 feat/move-card-project）：卡片菜单与详情菜单新增 **Move to project…**，选择目标项目和泳道后移动；卡片自己提的想法、产物、workpad 随卡移动，仅由此卡学到的记忆随卡移动（其他卡也学到的留在原项目），与原项目卡片的链接被移除并在两侧记 `unlinked`。workspace 不在目标项目目录下时卡片与之解绑（`unbound-<id>`），session 留在 Paseo 原处，不归档不删除；有运行中的 session 或自动验收时拒绝。先备份到 `removed/`。[TASK-MOVE-PROJECT-SPEC](TASK-MOVE-PROJECT-SPEC.md)。
+
 2026-11-16 新建任务 / 新建会话草稿（已实现，分支 fix/form-drafts）：关闭、取消、Esc、返回都保留草稿，重开恢复文字、选择和已读入图片；任务草稿按项目、会话草稿按卡片、普通入口与 idea/insight/follow-up 预填来源分开。草稿存在 daemon（`form-drafts.json` + `form-draft-images/`），旧 revision 被拒，加载失败不保存，保存失败留在表单并提供“关闭但不保存”；创建成功即清空，任务草稿保存 operationId，重试不会建第二张卡。[FORM-DRAFTS-SPEC](FORM-DRAFTS-SPEC.md)。
 
 2026-11-16 Agent 工具输出（issue #109）：MCP/CLI 默认精简读模型和轻量写续写信息，full 模式保留旧形状，CLI 支持保存写后的请求，活动去掉生命周期噪声；不改存储或授权。[AGENT-OUTPUT-SPEC](AGENT-OUTPUT-SPEC.md)。

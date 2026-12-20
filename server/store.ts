@@ -26,6 +26,7 @@ import {
   type ProjectEdit,
   type ProjectRemoval,
   type TaskDeletion,
+  type TaskProjectMove,
   type IdeaEdit,
   ideaLimits,
   projectOrder,
@@ -490,6 +491,77 @@ export class BoardStore {
       board.plans = board.plans.filter((p) => p.taskId !== task.id);
       board.attentionDismissals = board.attentionDismissals.filter((d) => d.taskId !== task.id);
       return { id: task.id, backup };
+    });
+  }
+  /**
+   * Moves one card to another project (TASK-MOVE-PROJECT-SPEC §3): its own ideas,
+   * artifacts and workpad follow it, its links are removed, and unless
+   * `keepWorkspace` it is detached from its workspace. Paseo resources are untouched.
+   * The card's records are first written to `removed/task-<id>-moved-<time>.json`.
+   */
+  moveTaskToProject(input: TaskProjectMove, keepWorkspace: boolean) {
+    return this.mutate(async (board) => {
+      const task = board.tasks.find((t) => t.id === input.id);
+      if (!task) throw new Error("Task not found.");
+      if (task.revision !== input.revision)
+        throw new Error("Revision conflict: reload the card before moving it.");
+      const source = board.projects.find((p) => p.id === task.projectId);
+      const target = board.projects.find((p) => p.id === input.projectId);
+      if (!source || !target) throw new Error("Project not found.");
+      if (target.id === source.id) throw new Error("The card is already in this project.");
+      if (task.archivedAt || source.archivedAt || target.archivedAt)
+        throw new Error("Archived cards and projects cannot be moved.");
+      const laneError = laneProblem(target, input.status);
+      if (laneError) throw new Error(laneError);
+      if (task.review?.state === "running" || task.reviewWaiting)
+        throw new Error("An automatic review of this card is running. Wait for it to finish first.");
+      const movedAt = new Date().toISOString();
+      const ideas = board.ideas.filter((i) => i.taskId === task.id);
+      const links = board.links.filter((l) => touches(l, task.id));
+      const record = {
+        movedAt,
+        from: source.id,
+        to: target.id,
+        tasks: [task],
+        ideas,
+        links,
+        artifacts: board.artifacts.filter((a) => a.taskId === task.id),
+        workpads: board.workpads.filter((w) => w.taskId === task.id),
+      };
+      const folder = join(this.directory, "removed");
+      await mkdir(folder, { recursive: true, mode: 0o700 });
+      const backup = join(folder, `task-${task.id}-moved-${movedAt.replace(/[:.]/g, "-")}.json`);
+      await writeFileDurable(backup, JSON.stringify(record, null, 2), "wx");
+      const previous = task.status;
+      task.position = Math.max(-1, ...board.tasks.filter((t) => t.projectId === target.id && t.status === input.status).map((t) => t.position)) + 1;
+      task.projectId = target.id;
+      task.status = input.status;
+      task.sourcePath = target.primaryPath;
+      task.repoPaths = [target.primaryPath];
+      const detached = !keepWorkspace && !task.workspaceId.startsWith("unbound-");
+      if (!keepWorkspace) {
+        task.workspaceId = `unbound-${task.id}`;
+        delete task.ownsWorkspace;
+        delete task.baseRef;
+      }
+      delete task.review;
+      delete task.reviewWaiting;
+      task.revision++;
+      task.updatedAt = movedAt;
+      for (const idea of ideas) idea.projectId = target.id;
+      for (const a of board.artifacts) if (a.taskId === task.id) a.projectId = target.id;
+      for (const w of board.workpads) if (w.taskId === task.id) w.projectId = target.id;
+      for (const link of links) {
+        const other = otherEnd(link, task.id);
+        if (board.tasks.some((t) => t.id === other))
+          this.event(board, { taskId: other, actor: "human", action: "unlinked", note: `${relationLabels[relationOf(link, other)]}: ${task.title}` });
+        this.event(board, { taskId: task.id, actor: "human", action: "unlinked", note: `${relationLabels[relationOf(link, task.id)]}: ${board.tasks.find((t) => t.id === other)?.title ?? other}` });
+      }
+      board.links = board.links.filter((l) => !touches(l, task.id));
+      board.attentionDismissals = board.attentionDismissals.filter((d) => d.taskId !== task.id);
+      const lane = previous === task.status ? "" : `; ${laneName(source, previous)} → ${laneName(target, task.status)}`;
+      this.event(board, { taskId: task.id, actor: "human", action: "moved", note: `Moved from ${source.title} to ${target.title}${lane}${detached ? "; detached from its workspace" : ""}` });
+      return { task, from: source.id, detached, ideas: ideas.length, linksRemoved: links.length, backup };
     });
   }
   /**

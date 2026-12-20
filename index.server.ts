@@ -13,6 +13,7 @@ import { ToolServer } from "./server/tool-server";
 import { openKanbanSession } from "./server/session-open";
 import { SessionReadStore, SessionReadService, daemonNativeAttention } from "./server/session-reads";
 import { readAttentionCount } from "./server/attention-count";
+import { TaskMover } from "./server/task-move";
 import { WrapupService } from "./server/wrapup";
 import { WorkspaceRestoreService } from "./server/workspace-restore";
 import { SessionImageService } from "./server/session-images";
@@ -676,6 +677,14 @@ export default function contribute(host: PluginServerContext) {
     );
     return archived ? { ...deleted, archived: { sessions: archived.archivedSessions, workspace: archived.archivedWorkspace } } : deleted;
   });
+  const mover = new TaskMover(store, wrapups, {
+    notes: (taskId, projectId) => memory.movingNotes(taskId, projectId),
+    moveNotes: (taskId, from, to) => memory.moveTask(taskId, from, to),
+    moveFlow: (from, to, taskId) => flow.moveTask(from, to, taskId),
+    afterMove: () => tools.pruneContexts(),
+  });
+  server.handle(rpc.moveTaskProjectCheck, (input, { paseo }) => mover.check(input.id, paseo));
+  server.handle(rpc.moveTaskProject, (input, { paseo }) => mover.move(input, paseo));
   server.handle(rpc.removeProjectCheck, (input, { paseo }) => service.removeCheck(input.id, paseo));
   server.handle(rpc.createLinkedProject, async (input, { paseo }) => {
     const project = await service.createLinked(input, paseo);

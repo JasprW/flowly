@@ -1477,5 +1477,17 @@ const catalog: Catalog = {
   "Agent ID copied": "エージェント ID をコピーしました",
   "Copy session ID": "セッション ID をコピー",
   "Session ID copied": "セッション ID をコピーしました",
+  "Move to project…": "プロジェクトへ移動…",
+  "Move “{title}” to another project?": "「{title}」を別のプロジェクトへ移動しますか？",
+  "Lane": "レーン",
+  "Checking the card…": "カードを確認しています…",
+  "{n} ideas move with it.": "アイデア {n} 件も一緒に移動します。",
+  "{n} memory notes move with it.": "メモリのノート {n} 件も一緒に移動します。",
+  "{n} memory notes stay: other cards also learned them.": "メモリのノート {n} 件は残ります：他のカードもそこから学んでいます。",
+  "{n} links to cards of this project are removed.": "このプロジェクトのカードへのリンク {n} 件を削除します。",
+  "The card leaves its workspace. Its sessions stay in Paseo under the old project and are no longer listed on the card.": "カードはワークスペースから外れます。セッションは Paseo の元のプロジェクトに残り、カードには表示されなくなります。",
+  "Moving…": "移動しています…",
+  "Move": "移動",
+  "Moved to {project}": "{project} へ移動しました",
 };
 export default catalog;

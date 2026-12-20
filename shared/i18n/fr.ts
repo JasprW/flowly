@@ -1477,5 +1477,17 @@ const catalog: Catalog = {
   "Agent ID copied": "ID de l’agent copié",
   "Copy session ID": "Copier l’ID de la session",
   "Session ID copied": "ID de la session copié",
+  "Move to project…": "Déplacer vers un projet…",
+  "Move “{title}” to another project?": "Déplacer « {title} » vers un autre projet ?",
+  "Lane": "Colonne",
+  "Checking the card…": "Vérification de la carte…",
+  "{n} ideas move with it.": {"one": "{n} idée suit la carte.", "other": "{n} idées suivent la carte."},
+  "{n} memory notes move with it.": {"one": "{n} note de mémoire suit la carte.", "other": "{n} notes de mémoire suivent la carte."},
+  "{n} memory notes stay: other cards also learned them.": {"one": "{n} note de mémoire reste : d'autres cartes l'ont aussi apprise.", "other": "{n} notes de mémoire restent : d'autres cartes les ont aussi apprises."},
+  "{n} links to cards of this project are removed.": {"one": "{n} lien vers une carte de ce projet est supprimé.", "other": "{n} liens vers des cartes de ce projet sont supprimés."},
+  "The card leaves its workspace. Its sessions stay in Paseo under the old project and are no longer listed on the card.": "La carte quitte son espace de travail. Ses sessions restent dans Paseo sous l'ancien projet et ne sont plus listées sur la carte.",
+  "Moving…": "Déplacement…",
+  "Move": "Déplacer",
+  "Moved to {project}": "Déplacée vers {project}",
 };
 export default catalog;

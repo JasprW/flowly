@@ -66,6 +66,7 @@ import { waitingOn } from "../shared/links";
 import { LinkPicker } from "./task-links";
 import { TaskDrawer } from "./drawer";
 import { DeleteTaskDialog } from "./task-delete";
+import { MoveTaskDialog } from "./task-move";
 import { useOverviewQuery, useLiveAgents, guardrailCountsKey, useGuardrailCountsQuery, useResourcesQuery, useWorkflowInsightsQuery } from "./queries";
 import { projectOpenIdeaCount } from "./overview-query";
 import { useStableCallback, useStableTheme } from "./stable";
@@ -374,6 +375,7 @@ function BoardContent(
     [projectForm, setProjectForm] = useState<"new" | "edit" | null>(null),
     [removing, setRemoving] = useState<Project | null>(null),
     [deleting, setDeleting] = useState<Task | null>(null),
+    [moving, setMoving] = useState<Task | null>(null),
     [linking, setLinking] = useState<Task | null>(null),
     [taskForm, setTaskFormState] = useState<{ task?: Task; status: Status; seed?: TaskSeed } | null>(
       null,
@@ -933,6 +935,15 @@ function BoardContent(
             card.archivedAt ? t("Card restored") : t("Card archived"),
           ),
       },
+      ...(serverProjects.some((p) => p.id !== card.projectId && !p.archivedAt)
+        ? [{
+            id: "move-project",
+            label: t("Move to project…"),
+            icon: "FolderOpen",
+            disabled: pending || !!project?.archivedAt || !!card.archivedAt,
+            onPress: () => setMoving(card),
+          }]
+        : []),
       {
         id: "delete",
         label: t("Delete permanently…"),
@@ -1169,7 +1180,7 @@ function BoardContent(
   const workflowTipDue = !!project && workflowOn && !!onboarding.values && !(onboarding.values.tipsSeen.includes("first-workflow-insight") && onboarding.values.tipsSeen.includes("first-skill-draft"));
   const workflowView = useWorkflowInsightsQuery(project?.id || "", boardActive && workflowTipDue, false);
   const inPanel = !!props.workspaceId;
-  const dialogOpen = !!menu || !!projectForm || !!taskForm || !!removing || !!deleting || !!wrapPrompt || !!linking;
+  const dialogOpen = !!menu || !!projectForm || !!taskForm || !!removing || !!deleting || !!moving || !!wrapPrompt || !!linking;
   const welcome = welcomeDecision({
     settingsStatus: onboarding.status,
     welcomeSeen: onboarding.values?.welcomeSeen ?? false,
@@ -1294,6 +1305,7 @@ function BoardContent(
   };
   const emptyProjectHint = !!board && !!project && !project.archivedAt && !page && !welcomeOpen && projectTasks.length === 0;
   const deleteDrawerTask = useStableCallback(() => drawer.item && setDeleting(drawer.item.task));
+  const moveDrawerTask = useStableCallback(() => drawer.item && setMoving(drawer.item.task));
   const drawerStatusChanged = useStableCallback((from: Status | undefined, to: Status) =>
     drawer.item && askWrapup(drawer.item.task.id, from, to),
   );
@@ -1722,6 +1734,7 @@ function BoardContent(
         onEdit={editDrawerTask}
         onFilterTag={filterByTag}
         onDelete={deleteDrawerTask}
+        onMove={serverProjects.some((p) => p.id !== drawer.item?.task.projectId && !p.archivedAt) ? moveDrawerTask : undefined}
         onCreateFromIdea={ideasOn ? createFromIdea : undefined}
         onLink={linkFrom}
         onFollowUp={followUp}
@@ -2513,6 +2526,21 @@ function BoardContent(
                       : t("{title} removed from the board; it stays in Paseo", { title: removing.title }),
                   { variant: "success" },
                 );
+              refresh();
+            }}
+          />
+        )}
+        {moving && (
+          <MoveTaskDialog
+            task={moving}
+            projects={serverProjects}
+            theme={props.theme}
+            onClose={() => setMoving(null)}
+            onMoved={(_, target) => {
+              setMoving(null);
+              if (taskId === moving.id) setTask("");
+              toast.show(t("Moved to {project}", { project: target.title }), { variant: "success" });
+              void queryClient.invalidateQueries({ queryKey: guardrailCountsKey });
               refresh();
             }}
           />
