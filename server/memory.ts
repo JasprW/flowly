@@ -129,7 +129,7 @@ export class MemoryService {
   /** The page also shows this in-memory state, including runs that make no store write. */
   onRunningChange: (() => void) | null = null;
   /** Cards whose review is running or waiting (shown as "Reviewing…"). */
-  private running = new Set<string>();
+  private running = new Map<string, number>();
   /** One review at a time per project (§4.2). */
   private queues = new Map<string, Promise<unknown>>();
   /** Reviews and recall counts started without awaiting them; idle() lets tests wait for them. */
@@ -168,7 +168,7 @@ export class MemoryService {
   }
   /** Cards whose finished-card review is running. */
   runningTasks() {
-    return [...this.running];
+    return [...this.running.keys()];
   }
 
   // ---- Reads ----------------------------------------------------------------------
@@ -364,7 +364,9 @@ export class MemoryService {
   // ---- Finished-card review (§4.2) -------------------------------------------------
 
   private setRunning(taskId: string, running: boolean) {
-    if (running) this.running.add(taskId);
+    // Counted: a manual review can be queued while another of the same card runs; the card is idle when all have ended.
+    const count = (this.running.get(taskId) || 0) + (running ? 1 : -1);
+    if (count > 0) this.running.set(taskId, count);
     else this.running.delete(taskId);
     this.onRunningChange?.();
   }
@@ -502,10 +504,12 @@ export class MemoryService {
   private async recordRetro(m: Awaited<ReturnType<MemoryService["material"]>>, taskId: string, candidates: ReturnType<typeof fitCandidate>[]) {
     const added: MemoryEntry[] = [];
     const dropped: string[] = [];
+    // The card may have moved to another project while its review ran: its notes follow it (TASK-MOVE-PROJECT-SPEC §3.5).
+    const projectId = candidates.length && m ? (await this.board.read()).tasks.find((t) => t.id === taskId)?.projectId || m.project.id : "";
     for (const c of candidates) {
       if (!m) break;
       try {
-        added.push(await this.propose({ ...c, projectId: m.project.id, taskId, by: "retro", evidence: c.evidence || undefined }));
+        added.push(await this.propose({ ...c, projectId, taskId, by: "retro", evidence: c.evidence || undefined }));
       } catch (e) {
         if (e instanceof MemoryError && e.code === "MEMORY_DUPLICATE") continue;
         dropped.push(e instanceof Error ? e.message : String(e));

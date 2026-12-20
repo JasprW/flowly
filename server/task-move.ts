@@ -84,7 +84,11 @@ export class TaskMover {
       logFailure("Flowly project memory not moved:", e, moved.task.id);
       return { notes: 0, items: 0, kept: 0 };
     });
-    await this.followers.moveFlow(moved.from, target.id, moved.task.id).catch((e) => logFailure("Kanban flow log not moved:", e, moved.task.id));
+    // Rerunning is safe (the target deduplicates by id): one retry leaves no copy in both logs after a passing failure.
+    await this.followers
+      .moveFlow(moved.from, target.id, moved.task.id)
+      .catch(() => this.followers.moveFlow(moved.from, target.id, moved.task.id))
+      .catch((e) => logFailure("Kanban flow log not moved:", e, moved.task.id));
     await this.followers.afterMove().catch((e) => logFailure("Kanban session bindings not cleaned:", e));
     return {
       id: moved.task.id,

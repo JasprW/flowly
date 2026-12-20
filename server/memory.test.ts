@@ -456,3 +456,16 @@ test("manual memory review notifies running start and finish", async () => {
     expect(states).toEqual([["t"], []]);
   } finally { x.memory.onRunningChange = null; }
 });
+
+test("two queued reviews of one card keep it running until both end (TASK-MOVE-PROJECT-SPEC §2)", async () => {
+  const x = await setup();
+  const states: boolean[] = [];
+  x.memory.onRunningChange = () => states.push(x.memory.isRunning("t"));
+  try {
+    await x.store.mutate((board) => { board.tasks[0].status = "done"; });
+    await x.memory.manual("t", x.model);
+    await x.memory.manual("t", x.model);
+    await x.memory.idle();
+    expect(states).toEqual([true, true, true, false]);
+  } finally { x.memory.onRunningChange = null; }
+});

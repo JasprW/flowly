@@ -185,10 +185,11 @@ test("TaskMover: preflight counts and blockers; the move keeps a workspace insid
 
 test("TaskMover: a follower failure does not undo the move", async () => {
   const { store } = await setup();
+  const flow = vi.fn().mockRejectedValueOnce(new Error("busy")).mockResolvedValue(1);
   const mover = new TaskMover(store, { check: async () => ({ blockers: [] }) } as never, {
     notes: async () => ({ notes: 0, kept: 0 }),
     moveNotes: async () => { throw new Error("disk"); },
-    moveFlow: async () => 0,
+    moveFlow: flow,
     afterMove: async () => undefined,
     reviewing: () => false,
   });
@@ -197,4 +198,6 @@ test("TaskMover: a follower failure does not undo the move", async () => {
   error.mockRestore();
   expect(moved).toMatchObject({ detached: true, moved: { notes: 0 } });
   expect((await store.read()).tasks.find((t) => t.id === "a")!.projectId).toBe("q");
+  // The flow log move is retried once.
+  expect(flow).toHaveBeenCalledTimes(2);
 });
