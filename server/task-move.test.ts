@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { appendFile, mkdtemp, readFile, rm } from "node:fs/promises";
+import { appendFile, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PaseoApi } from "@getpaseo/client";
@@ -83,7 +84,7 @@ test("a kept workspace stays bound; a changed lane is in the event note", async 
 });
 
 test("stale revision, same or unknown project, archived card, disabled lane and running review write nothing", async () => {
-  const { store } = await setup();
+  const { root, store } = await setup();
   const revision = (await store.read()).revision;
   await expect(store.moveTaskToProject({ id: "a", revision: 2, projectId: "q", status: "todo" }, false)).rejects.toThrow("Revision conflict");
   await expect(store.moveTaskToProject({ id: "a", revision: 3, projectId: "p", status: "todo" }, false)).rejects.toThrow("already in this project");
@@ -100,8 +101,14 @@ test("stale revision, same or unknown project, archived card, disabled lane and 
   await store.mutate((board) => {
     delete board.tasks.find((t) => t.id === "a")!.reviewWaiting;
   });
-  // A memory review that started after the preflight is caught at the commit.
-  await expect(store.moveTaskToProject({ id: "a", revision: 3, projectId: "q", status: "todo" }, false, null, () => true)).rejects.toThrow("memory review");
+  // A memory review that starts while the backup is written is caught right before the first change, and the backup goes.
+  const removed = join(root, "removed");
+  const backups = async () => (await readdir(removed).catch(() => [] as string[])).length;
+  // Reports a review only once the backup exists, so an earlier check would let the move through.
+  const startsDuringBackup = () => existsSync(removed) && readdirSync(removed).length > 0;
+  expect(await backups()).toBe(0);
+  await expect(store.moveTaskToProject({ id: "a", revision: 3, projectId: "q", status: "todo" }, false, null, startsDuringBackup)).rejects.toThrow("memory review");
+  expect(await backups()).toBe(0);
   // A workspace file whose absolute path would exceed the target limit refuses the detaching move.
   await expect(store.moveTaskToProject({ id: "a", revision: 3, projectId: "q", status: "todo" }, false, "/" + "d".repeat(1990))).rejects.toThrow("too long");
   await store.mutate((board) => {

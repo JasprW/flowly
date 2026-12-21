@@ -1,5 +1,5 @@
 import { laneName, laneProblem } from "../shared/lanes";
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { JsonBoardFile, StoreInvalidError, assertBoardInvariants, writeFileDurable, type BoardPersistence } from "./board-file";
@@ -516,8 +516,6 @@ export class BoardStore {
       if (laneError) throw new Error(laneError);
       if (task.review?.state === "running" || task.reviewWaiting)
         throw new Error("An automatic review of this card is running. Wait for it to finish first.");
-      // Rechecked here, after the last await before the commit: a memory review may have started since the preflight.
-      if (reviewing?.()) throw new Error("A memory review of this card is running. Wait for it to finish first.");
       // "./" file artifacts are relative to the workspace (else the source path) the card leaves; a detached card keeps them absolute.
       const oldBase = workspaceDirectory || task.sourcePath;
       const rebase = (a: Artifact) => (!keepWorkspace && a.kind === "file" && a.target.startsWith("./") && oldBase ? resolve(oldBase, a.target) : a.target);
@@ -540,6 +538,11 @@ export class BoardStore {
       await mkdir(folder, { recursive: true, mode: 0o700 });
       const backup = join(folder, `task-${task.id}-moved-${movedAt.replace(/[:.]/g, "-")}.json`);
       await writeFileDurable(backup, JSON.stringify(record, null, 2), "wx");
+      // Rechecked after the last await, right before the first change: a memory review may have started since the preflight.
+      if (reviewing?.()) {
+        await rm(backup, { force: true });
+        throw new Error("A memory review of this card is running. Wait for it to finish first.");
+      }
       const previous = task.status;
       task.position = Math.max(-1, ...board.tasks.filter((t) => t.projectId === target.id && t.status === input.status).map((t) => t.position)) + 1;
       task.projectId = target.id;
