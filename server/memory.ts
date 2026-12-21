@@ -313,7 +313,10 @@ export class MemoryService {
     if (own) clues.push({ id: randomUUID(), taskId: task.id, projectId: project.id, at, ...own });
     if (!clues.length) return;
     // Re-read: the card may have moved and detached since that snapshot.
-    if (identity.workspaceId && (await this.board.read()).tasks.find((t) => t.id === task.id)?.workspaceId !== identity.workspaceId) return;
+    const live = (await this.board.read()).tasks.find((t) => t.id === task.id);
+    if (!live || (identity.workspaceId && live.workspaceId !== identity.workspaceId)) return;
+    // Tag them with the card's live project: a move committed since the snapshot has already transferred its clues.
+    for (const c of clues) c.projectId = live.projectId;
     await this.store.update((state) => {
       const known = new Set(state.clues.map((c) => c.id));
       const fresh = clues.filter((c) => !known.has(c.id));
