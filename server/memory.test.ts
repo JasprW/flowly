@@ -315,6 +315,10 @@ test("native question answers become answer clues once; the Codex answers messag
   await x.memory.recordTurn(x.identity, [{ type: "user_message", text: unclear }], await x.store.read());
   // A session whose card left its workspace (moved and detached) adds nothing.
   await x.memory.recordTurn({ ...x.identity, workspaceId: "wks-elsewhere" }, [{ type: "user_message", text: "From a detached session" }], await x.store.read());
+  // Also when the card detached after the turn's board snapshot was taken.
+  const snapshot = await x.store.read();
+  await x.store.mutate((board) => { board.tasks.find((t) => t.id === "t")!.workspaceId = "unbound-t"; });
+  await x.memory.recordTurn(x.identity, [{ type: "user_message", text: "Detached after the snapshot" }], snapshot);
   const clues = (await x.memory.store.read()).clues;
   expect(clues.map((c) => [c.kind, c.ask, c.text])).toEqual([
     ["answer", "Which alphabet?", "base62"],

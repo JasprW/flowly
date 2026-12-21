@@ -312,6 +312,8 @@ export class MemoryService {
     const own = this.openingClue(identity, timeline, board, task.id);
     if (own) clues.push({ id: randomUUID(), taskId: task.id, projectId: project.id, at, ...own });
     if (!clues.length) return;
+    // Re-read: the card may have moved and detached since that snapshot.
+    if (identity.workspaceId && (await this.board.read()).tasks.find((t) => t.id === task.id)?.workspaceId !== identity.workspaceId) return;
     await this.store.update((state) => {
       const known = new Set(state.clues.map((c) => c.id));
       const fresh = clues.filter((c) => !known.has(c.id));

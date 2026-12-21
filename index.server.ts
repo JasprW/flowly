@@ -730,6 +730,9 @@ export default function contribute(host: PluginServerContext) {
   const managedTask = async (agent: { id: string; workspaceId: string | null }) => {
     const identity = await tools.secrets.managedIdentity(agent.id);
     if (!identity || identity.workspaceId !== agent.workspaceId) return null;
+    // A binding left behind (its prune failed) after the card moved and detached is not managed (TASK-MOVE-PROJECT-SPEC §3.5).
+    const card = (await store.read()).tasks.find((t) => t.id === identity.taskId);
+    if (card && card.workspaceId !== identity.workspaceId) return null;
     return identity;
   };
   server.addHook("agent.create.after", async (event, { paseo }) => {
