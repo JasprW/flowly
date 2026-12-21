@@ -138,8 +138,8 @@ export function applyTurnEnded(
   if (!resumed?.from || turn.some((e) => e.actor === "agent" && e.action !== nextMovesAction)) return false;
   const restored = resumed.from as Status;
   if (!laneEnabled(project, restored)) return false;
-  // Someone else (a person or another session) may have moved it since.
-  const lastChange = [...board.events].reverse().find((e) => e.taskId === task.id && e.action === "status_changed");
+  // Someone else (a person or another session) may have moved it since, also to another project.
+  const lastChange = [...board.events].reverse().find((e) => e.taskId === task.id && (e.action === "status_changed" || e.action === "moved"));
   if (lastChange?.id !== resumed.id) return false;
   const from = task.status;
   task.status = restored;

@@ -196,7 +196,8 @@ test("TaskMover: a follower failure does not undo the move", async () => {
   const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
   const moved = await mover.move({ id: "a", revision: 3, projectId: "q", status: "in_review" }, paseoWith(null));
   error.mockRestore();
-  expect(moved).toMatchObject({ detached: true, moved: { notes: 0 } });
+  // The memory failure is reported; the flow log succeeded on its retry.
+  expect(moved).toMatchObject({ detached: true, moved: { notes: 0 }, incomplete: ["memory"] });
   expect((await store.read()).tasks.find((t) => t.id === "a")!.projectId).toBe("q");
   // The flow log move is retried once.
   expect(flow).toHaveBeenCalledTimes(2);

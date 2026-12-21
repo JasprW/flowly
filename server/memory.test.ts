@@ -313,6 +313,8 @@ test("native question answers become answer clues once; the Codex answers messag
   // An answers message that cannot be split for certain stays the user's own message instead of being dropped.
   const unclear = "Answers to your questions:\n\nHow long?\n7 characters, never 6\nbecause people type them by hand";
   await x.memory.recordTurn(x.identity, [{ type: "user_message", text: unclear }], await x.store.read());
+  // A session whose card left its workspace (moved and detached) adds nothing.
+  await x.memory.recordTurn({ ...x.identity, workspaceId: "wks-elsewhere" }, [{ type: "user_message", text: "From a detached session" }], await x.store.read());
   const clues = (await x.memory.store.read()).clues;
   expect(clues.map((c) => [c.kind, c.ask, c.text])).toEqual([
     ["answer", "Which alphabet?", "base62"],

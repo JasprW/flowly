@@ -468,6 +468,8 @@ export const moveTaskProject = defineRpc({
     notesKept: z.number().int(),
     linksRemoved: z.number().int(),
     backup: z.string(),
+    /** Followers that failed after the card moved: the card stays moved, the rest is in the plugin log. */
+    incomplete: z.array(z.enum(["memory", "flow"])),
   }),
 });
 export const moveTask = defineRpc({

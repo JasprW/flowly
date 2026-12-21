@@ -1489,5 +1489,6 @@ const catalog: Catalog = {
   "Moving…": "이동하는 중…",
   "Move": "이동",
   "Moved to {project}": "{project}(으)로 이동했습니다",
+  "Moved to {project}, but part of its memory or history stayed behind. See the plugin log.": "{project}(으)로 이동했지만 메모리 또는 기록 일부가 남아 있습니다. 플러그인 로그를 확인하세요.",
 };
 export default catalog;

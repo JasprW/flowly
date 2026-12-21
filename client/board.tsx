@@ -2536,10 +2536,12 @@ function BoardContent(
             projects={serverProjects}
             theme={props.theme}
             onClose={() => setMoving(null)}
-            onMoved={(_, target) => {
+            onMoved={(result, target) => {
               setMoving(null);
               if (taskId === moving.id) setTask("");
-              toast.show(t("Moved to {project}", { project: target.title }), { variant: "success" });
+              if (result.incomplete.length)
+                toast.show(t("Moved to {project}, but part of its memory or history stayed behind. See the plugin log.", { project: target.title }), { variant: "error" });
+              else toast.show(t("Moved to {project}", { project: target.title }), { variant: "success" });
               void queryClient.invalidateQueries({ queryKey: guardrailCountsKey });
               refresh();
             }}

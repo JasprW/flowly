@@ -80,15 +80,20 @@ export class TaskMover {
     if (blockers.length) throw new Error(blockers[0]);
     const keep = await this.keepsWorkspace(task.workspaceId, target.repos, paseo);
     const moved = await this.store.moveTaskToProject(input, keep);
+    const incomplete: ("memory" | "flow")[] = [];
     const notes = await this.followers.moveNotes(moved.task.id, moved.from, target.id).catch((e) => {
       logFailure("Flowly project memory not moved:", e, moved.task.id);
+      incomplete.push("memory");
       return { notes: 0, items: 0, kept: 0 };
     });
     // Rerunning is safe (the target deduplicates by id): one retry leaves no copy in both logs after a passing failure.
     await this.followers
       .moveFlow(moved.from, target.id, moved.task.id)
       .catch(() => this.followers.moveFlow(moved.from, target.id, moved.task.id))
-      .catch((e) => logFailure("Kanban flow log not moved:", e, moved.task.id));
+      .catch((e) => {
+        logFailure("Kanban flow log not moved:", e, moved.task.id);
+        incomplete.push("flow");
+      });
     await this.followers.afterMove().catch((e) => logFailure("Kanban session bindings not cleaned:", e));
     return {
       id: moved.task.id,
@@ -99,6 +104,7 @@ export class TaskMover {
       notesKept: notes.kept,
       linksRemoved: moved.linksRemoved,
       backup: moved.backup,
+      incomplete,
     };
   }
 }

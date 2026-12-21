@@ -1489,5 +1489,6 @@ const catalog: Catalog = {
   "Moving…": "Moviendo…",
   "Move": "Mover",
   "Moved to {project}": "Movida a {project}",
+  "Moved to {project}, but part of its memory or history stayed behind. See the plugin log.": "Movida a {project}, pero parte de su memoria o historial se quedó atrás. Consulta el registro del plugin.",
 };
 export default catalog;

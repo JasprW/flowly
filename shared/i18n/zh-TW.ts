@@ -1489,5 +1489,6 @@ const catalog: Catalog = {
   "Moving…": "正在移動…",
   "Move": "移動",
   "Moved to {project}": "已移到 {project}",
+  "Moved to {project}, but part of its memory or history stayed behind. See the plugin log.": "已移到 {project}，但部分記憶或歷史未能一起移動，詳見外掛日誌。",
 };
 export default catalog;

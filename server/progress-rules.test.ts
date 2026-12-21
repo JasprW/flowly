@@ -181,6 +181,13 @@ test("A1r restores review/blocked when a resumed turn ends without any report", 
   expect(applyTurnEnded(store, b, id, done)).toBe(true);
   expect(b.tasks[0]).toMatchObject({ status: "in_review", revision: 3 });
   expect(b.events.at(-1)).toMatchObject({ rule: "A1r", from: "development", to: "in_review" });
+  // a move to another project since then is the person's lane choice: the old turn does not restore over it
+  const m = board("in_review");
+  recordLifecycle(store, m, id, "agent.turn_started");
+  applyTurnStarted(store, m, id, "S");
+  store.event(m, { taskId: "t", actor: "human", action: "moved", note: "Moved from A to B" });
+  expect(applyTurnEnded(store, m, id, done)).toBe(false);
+  expect(m.tasks[0].status).toBe("development");
   // suggested next moves alone are not work (NEXT-MOVES-SPEC §3)
   const n = board("in_review");
   recordLifecycle(store, n, id, "agent.turn_started");

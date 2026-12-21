@@ -296,10 +296,12 @@ export class MemoryService {
    * as an answer (to the agent's question), feedback (on a delivery) or a message.
    * `before` is the board as it was when the turn started being recorded.
    */
-  async recordTurn(identity: { taskId: string; agentId: string }, timeline: readonly TurnItem[], board: Board) {
+  async recordTurn(identity: { taskId: string; agentId: string; workspaceId?: string }, timeline: readonly TurnItem[], board: Board) {
     const task = board.tasks.find((t) => t.id === identity.taskId);
     const project = board.projects.find((p) => p.id === task?.projectId);
     if (!task || !project || !memoryOn(project)) return;
+    // A turn of a session the card left (moved to another project and detached, TASK-MOVE-PROJECT-SPEC §3.2) adds nothing.
+    if (identity.workspaceId && task.workspaceId !== identity.workspaceId) return;
     const at = this.iso();
     const clues: MemoryClue[] = [];
     // Answers given through a native question tool (AskUserQuestion, Codex request_user_input).

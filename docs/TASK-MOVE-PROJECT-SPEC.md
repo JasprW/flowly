@@ -37,16 +37,18 @@ The handler runs the same checks as the preflight, then:
    - Links touching the card are removed. The other card records `unlinked`, as in TASK-DELETE.
    - Events, agent receipts and plans are keyed by card and are unchanged. One event `moved` (actor human, note “Moved from <source> to <target>”, plus `; <old lane> → <new lane>` when the lane changes and `; detached from its workspace` when it was detached) is added. A lane change through a move is not a `status_changed`: it starts no wrap-up prompt, auto wrap-up or review. The card's Attention dismissals are dropped.
    - `assertBoardInvariants` runs as for every write: the workspace binding stays unique, and `sourcePath`/`repoPaths` stay inside the target repos.
-5. **After the commit** (each step logged with `logFailure` on error; a failure does not undo the move):
+5. **After the commit** (each step logged with `logFailure` on error; a failure does not undo the move, and a failed memory or flow-log step is named in the output's `incomplete`):
    - A finished-card memory review that ends after the move stores its notes in the card's current project.
    - Guardrails (`guardrails.json`, GUARDRAILS-SPEC): every note whose `source.taskId` and `sources[].taskId` name only this card gets the target `projectId`. If such a note is pinned and the target is at its pin limit, it moves unpinned. The card's own items, clues and errors also get the target `projectId`. Guidelines and commands stay with the old project, because they are that project's review rules. Then `displaceNotes` runs for the target, so the target keeps within its note limit.
    - Flow log: the card's lines move from `flow/<source>.jsonl` to `flow/<target>.jsonl`. They are first copied to `removed/task-<id>-flow-moved-<time>.jsonl`, then appended to the target, and the source is rewritten without them. Every other line of the source, unreadable ones included, is kept as it was. A failed move of the lines is retried once; rerunning is safe because the target skips ids it has.
    - Workflow insights are unchanged: the command log and findings stay with the old project as its history.
-   - Tool contexts are pruned (`tools.pruneContexts`): a session binding whose workspace is no longer its card's is deleted, so a detached card's old sessions stop being Kanban-managed (no lifecycle events, status rules or memory clues from their turns, and their tool calls fail).
+   - Tool contexts are pruned (`tools.pruneContexts`): a session binding whose workspace is no longer its card's is deleted, so a detached card's old sessions stop being Kanban-managed (no lifecycle events, status rules or memory clues from their turns, and their tool calls fail). A turn that was already being recorded when the binding went still adds no memory clue: the clue write checks that the card is still bound to that session's workspace.
    - Project-folder snapshots of both projects are rewritten by the commit hook.
 6. **Unchanged**: summaries, card images, session reads and form drafts are keyed by card.
 
-Output: `{ id, projectId, status, detached: boolean, moved: { ideas, notes, items }, notesKept, linksRemoved, backup }`.
+Output: `{ id, projectId, status, detached: boolean, moved: { ideas, notes, items }, notesKept, linksRemoved, backup, incomplete: ("memory" | "flow")[] }`. When `incomplete` is not empty the client shows an error toast instead of the success toast: “Moved to {project}, but part of its memory or history stayed behind. See the plugin log.”
+
+Lane: the `moved` event counts as a status change for the A1r rule (PROGRESS-RULES): a turn that resumed the card before the move and ends after it without a report does not restore its earlier lane over the one chosen in the move.
 
 Agent tools: an agent session of the moved card that still holds the old request gets a revision conflict and re-reads. When the card was detached, its old sessions' reads and writes fail with SESSION_MISMATCH (“Card is missing or no longer bound to this workspace.”), and their bindings are pruned (§3.5).
 

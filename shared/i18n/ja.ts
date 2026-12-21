@@ -1489,5 +1489,6 @@ const catalog: Catalog = {
   "Moving…": "移動しています…",
   "Move": "移動",
   "Moved to {project}": "{project} へ移動しました",
+  "Moved to {project}, but part of its memory or history stayed behind. See the plugin log.": "{project} へ移動しましたが、メモリーまたは履歴の一部が残りました。プラグインのログを確認してください。",
 };
 export default catalog;

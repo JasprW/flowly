@@ -12,6 +12,7 @@
 - Client: **Move to project…** in the board card menu and the drawer task menu; dialog with project and lane choice, counts and blockers.
 - Tests: `server/task-move.test.ts` (store rewrite, refusals, guardrails, flow log, preflight and followers).
 - Onboarding and telemetry unchanged: housekeeping entry in the card menus, not a headline capability; no heartbeat field.
+- CodeRabbit reviews (PR #141): 11 threads fixed over three rounds. Its 8 architecture findings on e04259d (outside threads): fixed the 3 small ones on 2026-12-21 (a detached session's turn adds no memory clue; a `moved` event stops A1r restoring an older lane; a failed memory or flow-log follower is returned as `incomplete` and shown as an error toast). The other 5 are narrow races left for a follow-up card: removing the source project while a move commits, a manual memory review starting after the preflight, an interrupted `remember` replayed across a move, and summary jobs queued or running when the card detaches.
 
 ## Open Markdown file links in Paseo — 2026-12-18
 
