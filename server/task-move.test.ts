@@ -98,15 +98,21 @@ test("stale revision, same or unknown project, archived card, disabled lane and 
   });
   await expect(store.moveTaskToProject({ id: "a", revision: 3, projectId: "q", status: "todo" }, false)).rejects.toThrow("automatic review");
   await store.mutate((board) => {
+    delete board.tasks.find((t) => t.id === "a")!.reviewWaiting;
+  });
+  // A memory review that started after the preflight is caught at the commit.
+  await expect(store.moveTaskToProject({ id: "a", revision: 3, projectId: "q", status: "todo" }, false, null, () => true)).rejects.toThrow("memory review");
+  // A workspace file whose absolute path would exceed the target limit refuses the detaching move.
+  await expect(store.moveTaskToProject({ id: "a", revision: 3, projectId: "q", status: "todo" }, false, "/" + "d".repeat(1990))).rejects.toThrow("too long");
+  await store.mutate((board) => {
     const a = board.tasks.find((t) => t.id === "a")!;
-    delete a.reviewWaiting;
     a.archivedAt = at;
   });
   await expect(store.moveTaskToProject({ id: "a", revision: 3, projectId: "q", status: "todo" }, false)).rejects.toThrow("Archived");
   const board = await store.read();
   expect(board.tasks.find((t) => t.id === "a")!.projectId).toBe("p");
   expect(board.links).toHaveLength(1);
-  expect(board.revision).toBe(revision + 3);
+  expect(board.revision).toBe(revision + 4);
 });
 
 function note(id: string, sources: string[], extra: Partial<GuardrailEntry> = {}): GuardrailEntry {

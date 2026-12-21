@@ -12,6 +12,7 @@ import { attentionDismissLimits, dismissalSignals, type AttentionDismissInput, t
 import { markReviewHandled, stopReviewForPerson } from "../shared/auto-review";
 import type { FlowLog } from "./flow-log";
 import type { ProjectSnapshot } from "./project-folder";
+import { artifactLimits, type Artifact } from "../shared/model";
 import {
   boardSchema,
   storageSchema,
@@ -499,7 +500,7 @@ export class BoardStore {
    * `keepWorkspace` it is detached from its workspace. Paseo resources are untouched.
    * The card's records are first written to `removed/task-<id>-moved-<time>.json`.
    */
-  moveTaskToProject(input: TaskProjectMove, keepWorkspace: boolean, workspaceDirectory?: string | null) {
+  moveTaskToProject(input: TaskProjectMove, keepWorkspace: boolean, workspaceDirectory?: string | null, reviewing?: () => boolean) {
     return this.mutate(async (board) => {
       const task = board.tasks.find((t) => t.id === input.id);
       if (!task) throw new Error("Task not found.");
@@ -515,6 +516,13 @@ export class BoardStore {
       if (laneError) throw new Error(laneError);
       if (task.review?.state === "running" || task.reviewWaiting)
         throw new Error("An automatic review of this card is running. Wait for it to finish first.");
+      // Rechecked here, after the last await before the commit: a memory review may have started since the preflight.
+      if (reviewing?.()) throw new Error("A memory review of this card is running. Wait for it to finish first.");
+      // "./" file artifacts are relative to the workspace (else the source path) the card leaves; a detached card keeps them absolute.
+      const oldBase = workspaceDirectory || task.sourcePath;
+      const rebase = (a: Artifact) => (!keepWorkspace && a.kind === "file" && a.target.startsWith("./") && oldBase ? resolve(oldBase, a.target) : a.target);
+      if (board.artifacts.some((a) => a.taskId === task.id && rebase(a).length > artifactLimits.target))
+        throw new Error("A file artifact's path would be too long once made absolute. Shorten or remove it first.");
       const movedAt = new Date().toISOString();
       const ideas = board.ideas.filter((i) => i.taskId === task.id);
       const links = board.links.filter((l) => touches(l, task.id));
@@ -536,8 +544,6 @@ export class BoardStore {
       task.position = Math.max(-1, ...board.tasks.filter((t) => t.projectId === target.id && t.status === input.status).map((t) => t.position)) + 1;
       task.projectId = target.id;
       task.status = input.status;
-      // "./" file artifacts are relative to the workspace (else the source path) the card leaves.
-      const oldBase = workspaceDirectory || task.sourcePath;
       task.sourcePath = target.primaryPath;
       task.repoPaths = [target.primaryPath];
       const detached = !keepWorkspace && !task.workspaceId.startsWith("unbound-");
@@ -555,7 +561,7 @@ export class BoardStore {
         if (a.taskId === task.id) {
           a.projectId = target.id;
           // Detached: keep pointing at the same file instead of resolving against the new root (CARD-ARTIFACTS-SPEC §2.2 stores other files absolute).
-          if (!keepWorkspace && a.kind === "file" && a.target.startsWith("./") && oldBase) a.target = resolve(oldBase, a.target);
+          a.target = rebase(a);
         }
       for (const w of board.workpads) if (w.taskId === task.id) w.projectId = target.id;
       for (const link of links) {

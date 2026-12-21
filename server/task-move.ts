@@ -83,7 +83,7 @@ export class TaskMover {
     const blockers = await this.blockers(input.id, paseo);
     if (blockers.length) throw new Error(blockers[0]);
     const { keep, directory } = await this.workspace(task.workspaceId, target.repos, paseo);
-    const moved = await this.store.moveTaskToProject(input, keep, directory);
+    const moved = await this.store.moveTaskToProject(input, keep, directory, () => this.followers.reviewing(input.id));
     const incomplete: ("memory" | "flow")[] = [];
     const notes = await this.followers.moveNotes(moved.task.id, moved.from, target.id).catch((e) => {
       logFailure("Flowly project memory not moved:", e, moved.task.id);
