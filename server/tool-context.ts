@@ -161,7 +161,7 @@ export class ToolSecrets {
    * All Kanban-managed sessions with their bound card (no credentials). With
    * `taskIds` (the cards that still exist) bindings of deleted cards are left out.
    */
-  async managedSessions(taskIds?: ReadonlySet<string>): Promise<{ agentId: string; taskId: string; workspaceId: string }[]> {
+  async managedSessions(taskIds?: ReadonlySet<string> | ReadonlyMap<string, string>): Promise<{ agentId: string; taskId: string; workspaceId: string }[]> {
     let names: string[] = [];
     try {
       names = await readdir(join(this.directory, "sessions"));
@@ -173,10 +173,15 @@ export class ToolSecrets {
         .filter((name) => name.endsWith(".json"))
         .map((name) => this.managedIdentity(name.slice(0, -5))),
     );
-    return found.filter((identity): identity is ToolIdentity => !!identity && (!taskIds || taskIds.has(identity.taskId)));
+    // With the cards' workspaces (a map), a binding to a workspace its card no longer has is left out too:
+    // the card was moved away from it (TASK-MOVE-PROJECT-SPEC §3.5).
+    return found.filter(
+      (identity): identity is ToolIdentity =>
+        !!identity && (!taskIds || (taskIds instanceof Map ? taskIds.get(identity.taskId) === identity.workspaceId : taskIds.has(identity.taskId))),
+    );
   }
-  /** Deletes the session bindings (and so the credentials) of cards that no longer exist; returns how many. */
-  async pruneContexts(taskIds: ReadonlySet<string>) {
+  /** Deletes the session bindings (and so the credentials) of cards that no longer exist, or (given their workspaces) no longer have the binding's workspace; returns how many. */
+  async pruneContexts(taskIds: ReadonlySet<string> | ReadonlyMap<string, string>) {
     const job = this.files.then(async () => {
       const keep = new Set((await this.managedSessions(taskIds)).map((s) => s.agentId));
       let names: string[] = [];

@@ -1477,5 +1477,18 @@ const catalog: Catalog = {
   "Agent ID copied": "已複製 Agent ID",
   "Copy session ID": "複製工作階段 ID",
   "Session ID copied": "已複製工作階段 ID",
+  "Move to project…": "移到專案…",
+  "Move “{title}” to another project?": "將「{title}」移到另一個專案？",
+  "Lane": "泳道",
+  "Checking the card…": "正在檢查卡片…",
+  "{n} ideas move with it.": "{n} 個想法隨卡片移動。",
+  "{n} memory notes move with it.": "{n} 條記憶隨卡片移動。",
+  "{n} memory notes stay: other cards also learned them.": "{n} 條記憶保留在原專案：其他卡片也學到了它們。",
+  "{n} links to cards of this project are removed.": "將移除與本專案卡片的 {n} 個連結。",
+  "The card leaves its workspace. Its sessions stay in Paseo under the old project and are no longer listed on the card.": "卡片將離開它的工作區。它的工作階段仍留在 Paseo 的原專案下，不再顯示在卡片上。",
+  "Moving…": "正在移動…",
+  "Move": "移動",
+  "Moved to {project}": "已移到 {project}",
+  "Moved to {project}, but part of its memory or history stayed behind. See the plugin log.": "已移到 {project}，但部分記憶或歷史未能一起移動，詳見外掛日誌。",
 };
 export default catalog;

@@ -313,6 +313,12 @@ test("native question answers become answer clues once; the Codex answers messag
   // An answers message that cannot be split for certain stays the user's own message instead of being dropped.
   const unclear = "Answers to your questions:\n\nHow long?\n7 characters, never 6\nbecause people type them by hand";
   await x.memory.recordTurn(x.identity, [{ type: "user_message", text: unclear }], await x.store.read());
+  // A session whose card left its workspace (moved and detached) adds nothing.
+  await x.memory.recordTurn({ ...x.identity, workspaceId: "wks-elsewhere" }, [{ type: "user_message", text: "From a detached session" }], await x.store.read());
+  // Also when the card detached after the turn's board snapshot was taken.
+  const snapshot = await x.store.read();
+  await x.store.mutate((board) => { board.tasks.find((t) => t.id === "t")!.workspaceId = "unbound-t"; });
+  await x.memory.recordTurn(x.identity, [{ type: "user_message", text: "Detached after the snapshot" }], snapshot);
   const clues = (await x.memory.store.read()).clues;
   expect(clues.map((c) => [c.kind, c.ask, c.text])).toEqual([
     ["answer", "Which alphabet?", "base62"],
@@ -454,5 +460,18 @@ test("manual memory review notifies running start and finish", async () => {
     await x.store.mutate(board => { board.tasks[0].status = "done"; });
     await x.memory.manual("t", x.model); await x.memory.idle();
     expect(states).toEqual([["t"], []]);
+  } finally { x.memory.onRunningChange = null; }
+});
+
+test("two queued reviews of one card keep it running until both end (TASK-MOVE-PROJECT-SPEC §2)", async () => {
+  const x = await setup();
+  const states: boolean[] = [];
+  x.memory.onRunningChange = () => states.push(x.memory.isRunning("t"));
+  try {
+    await x.store.mutate((board) => { board.tasks[0].status = "done"; });
+    await x.memory.manual("t", x.model);
+    await x.memory.manual("t", x.model);
+    await x.memory.idle();
+    expect(states).toEqual([true, true, true, false]);
   } finally { x.memory.onRunningChange = null; }
 });

@@ -1477,5 +1477,18 @@ const catalog: Catalog = {
   "Agent ID copied": "Agent-ID kopiert",
   "Copy session ID": "Sitzungs-ID kopieren",
   "Session ID copied": "Sitzungs-ID kopiert",
+  "Move to project…": "In Projekt verschieben …",
+  "Move “{title}” to another project?": "„{title}“ in ein anderes Projekt verschieben?",
+  "Lane": "Spalte",
+  "Checking the card…": "Karte wird geprüft …",
+  "{n} ideas move with it.": {"one": "{n} Idee wird mit verschoben.", "other": "{n} Ideen werden mit verschoben."},
+  "{n} memory notes move with it.": {"one": "{n} Gedächtnisnotiz wird mit verschoben.", "other": "{n} Gedächtnisnotizen werden mit verschoben."},
+  "{n} memory notes stay: other cards also learned them.": {"one": "{n} Gedächtnisnotiz bleibt: andere Karten haben sie auch gelernt.", "other": "{n} Gedächtnisnotizen bleiben: andere Karten haben sie auch gelernt."},
+  "{n} links to cards of this project are removed.": {"one": "{n} Verknüpfung zu einer Karte dieses Projekts wird entfernt.", "other": "{n} Verknüpfungen zu Karten dieses Projekts werden entfernt."},
+  "The card leaves its workspace. Its sessions stay in Paseo under the old project and are no longer listed on the card.": "Die Karte verlässt ihren Workspace. Ihre Sitzungen bleiben in Paseo im alten Projekt und werden nicht mehr auf der Karte angezeigt.",
+  "Moving…": "Wird verschoben …",
+  "Move": "Verschieben",
+  "Moved to {project}": "In {project} verschoben",
+  "Moved to {project}, but part of its memory or history stayed behind. See the plugin log.": "In {project} verschoben, aber ein Teil der Erinnerungen oder des Verlaufs ist zurückgeblieben. Siehe Plugin-Protokoll.",
 };
 export default catalog;

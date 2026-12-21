@@ -1477,5 +1477,18 @@ const catalog: Catalog = {
   "Agent ID copied": "ID del agente copiado",
   "Copy session ID": "Copiar ID de la sesión",
   "Session ID copied": "ID de la sesión copiado",
+  "Move to project…": "Mover a proyecto…",
+  "Move “{title}” to another project?": "¿Mover «{title}» a otro proyecto?",
+  "Lane": "Carril",
+  "Checking the card…": "Comprobando la tarjeta…",
+  "{n} ideas move with it.": {"one": "{n} idea se mueve con ella.", "other": "{n} ideas se mueven con ella."},
+  "{n} memory notes move with it.": {"one": "{n} nota de memoria se mueve con ella.", "other": "{n} notas de memoria se mueven con ella."},
+  "{n} memory notes stay: other cards also learned them.": {"one": "{n} nota de memoria se queda: otras tarjetas también la aprendieron.", "other": "{n} notas de memoria se quedan: otras tarjetas también las aprendieron."},
+  "{n} links to cards of this project are removed.": {"one": "Se elimina {n} enlace a una tarjeta de este proyecto.", "other": "Se eliminan {n} enlaces a tarjetas de este proyecto."},
+  "The card leaves its workspace. Its sessions stay in Paseo under the old project and are no longer listed on the card.": "La tarjeta deja su espacio de trabajo. Sus sesiones siguen en Paseo en el proyecto anterior y ya no aparecen en la tarjeta.",
+  "Moving…": "Moviendo…",
+  "Move": "Mover",
+  "Moved to {project}": "Movida a {project}",
+  "Moved to {project}, but part of its memory or history stayed behind. See the plugin log.": "Movida a {project}, pero parte de su memoria o historial se quedó atrás. Consulta el registro del plugin.",
 };
 export default catalog;

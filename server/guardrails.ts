@@ -215,6 +215,41 @@ export function removeTaskGuardrails(store: GuardrailsStore, taskId: string, at:
   });
 }
 
+/** Cards a note was learned from: its provenance and its sources. */
+const noteCards = (e: GuardrailEntry) => [...new Set([e.source?.taskId, ...e.sources.map((s) => s.taskId)].filter((id): id is string => !!id))];
+/** Notes of a moved card (TASK-MOVE-PROJECT-SPEC §3.5): those it alone sourced move, those other cards also sourced stay. */
+export function movingNotes(entries: readonly GuardrailEntry[], projectId: string, taskId: string) {
+  const own = entries.filter((e) => e.projectId === projectId && e.kind === "note" && noteCards(e).includes(taskId));
+  const move = own.filter((e) => noteCards(e).every((id) => id === taskId));
+  return { move, kept: own.length - move.length };
+}
+
+/** Card moved to another project (TASK-MOVE-PROJECT-SPEC §3.5): its sole-source notes, items, clues and errors follow it. */
+export function moveTaskGuardrails(store: GuardrailsStore, taskId: string, from: string, to: string, at: string) {
+  return store.update((state) => {
+    const { move, kept } = movingNotes(state.entries, from, taskId);
+    const items = state.items.filter((i) => i.taskId === taskId && i.projectId === from);
+    const clues = state.clues.filter((c) => c.taskId === taskId && c.projectId === from);
+    const errors = state.errors.filter((e) => e.taskId === taskId && e.projectId === from);
+    const result = { notes: move.length, items: items.length, kept };
+    if (!move.length && !items.length && !clues.length && !errors.length) return { value: result, changed: false };
+    let pinned = state.entries.filter((e) => e.projectId === to && e.kind === "note" && e.state === "active" && e.pinned).length;
+    for (const note of move) {
+      note.projectId = to;
+      if (note.pinned && note.state === "active") {
+        if (pinned >= guardrailLimits.pinned) note.pinned = false;
+        else pinned++;
+      }
+      bump(note, at);
+    }
+    for (const i of items) i.projectId = to;
+    for (const c of clues) c.projectId = to;
+    for (const e of errors) e.projectId = to;
+    displaceNotes(state, to, "", at);
+    return { value: result, changed: true };
+  });
+}
+
 /** Project Remove (§3.5): everything of the project, backed up to `removed/<projectId>-guardrails-<time>.json` first. */
 export function removeProjectGuardrails(store: GuardrailsStore, projectId: string, taskIds: ReadonlySet<string>, at: string) {
   return store.update(async (state) => {

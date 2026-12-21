@@ -91,3 +91,17 @@ test("board writes append their events to the flow log after commit, including e
   await store.mutate(() => undefined);
   expect((await flow.read("p1")).length).toBe(105);
 });
+
+test("after a failed append the retry neither duplicates written lines nor glues onto a torn one", async () => {
+  const flow = new FlowLog(await dir());
+  await flow.append([event("1", "a")], { tasks } as never);
+  const file = join(flow.folder, "p1.jsonl");
+  // The failed append wrote one whole line and part of the next before throwing.
+  await writeFile(file, (await readFile(file, "utf8")) + JSON.stringify({ ...event("22", "a") }) + "\n" + '{"id":"333","ta', "utf8");
+  const state = flow as unknown as { torn: Set<string>; known: Map<string, Set<string>> };
+  state.torn.add("p1");
+  state.known.delete("p1");
+  await flow.append([event("22", "a"), event("333", "a")], { tasks } as never);
+  expect((await flow.read("p1")).map((e) => e.id)).toEqual(["1", "22", "333"]);
+  expect((await readFile(file, "utf8")).split("\n")).toContain('{"id":"333","ta');
+});

@@ -73,13 +73,13 @@ export class ToolServer {
     this.agents.attach(paseo);
   }
   private async taskIds() {
-    return new Set((await this.store.read()).tasks.map((t) => t.id));
+    return new Map((await this.store.read()).tasks.map((t) => [t.id, t.workspaceId]));
   }
-  /** Managed sessions of cards that still exist (a deleted card's binding is not listed). */
+  /** Managed sessions of cards that still exist and still have that workspace (a deleted or moved-away card's binding is not listed). */
   async managedSessions() {
     return this.secrets.managedSessions(await this.taskIds());
   }
-  /** Removes the bindings and credentials of deleted cards; never throws into its caller's flow. */
+  /** Removes the bindings and credentials of deleted cards and of cards moved away from the session's workspace. */
   async pruneContexts() {
     return this.secrets.pruneContexts(await this.taskIds());
   }

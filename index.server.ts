@@ -13,6 +13,7 @@ import { ToolServer } from "./server/tool-server";
 import { openKanbanSession } from "./server/session-open";
 import { SessionReadStore, SessionReadService, daemonNativeAttention } from "./server/session-reads";
 import { readAttentionCount } from "./server/attention-count";
+import { TaskMover } from "./server/task-move";
 import { WrapupService } from "./server/wrapup";
 import { WorkspaceRestoreService } from "./server/workspace-restore";
 import { SessionImageService } from "./server/session-images";
@@ -676,6 +677,15 @@ export default function contribute(host: PluginServerContext) {
     );
     return archived ? { ...deleted, archived: { sessions: archived.archivedSessions, workspace: archived.archivedWorkspace } } : deleted;
   });
+  const mover = new TaskMover(store, wrapups, {
+    notes: (taskId, projectId) => memory.movingNotes(taskId, projectId),
+    moveNotes: (taskId, from, to) => memory.moveTask(taskId, from, to),
+    moveFlow: (from, to, taskId) => flow.moveTask(from, to, taskId),
+    afterMove: () => tools.pruneContexts(),
+    reviewing: (taskId) => memory.isRunning(taskId),
+  });
+  server.handle(rpc.moveTaskProjectCheck, (input, { paseo }) => mover.check(input.id, paseo));
+  server.handle(rpc.moveTaskProject, (input, { paseo }) => mover.move(input, paseo));
   server.handle(rpc.removeProjectCheck, (input, { paseo }) => service.removeCheck(input.id, paseo));
   server.handle(rpc.createLinkedProject, async (input, { paseo }) => {
     const project = await service.createLinked(input, paseo);
@@ -720,6 +730,9 @@ export default function contribute(host: PluginServerContext) {
   const managedTask = async (agent: { id: string; workspaceId: string | null }) => {
     const identity = await tools.secrets.managedIdentity(agent.id);
     if (!identity || identity.workspaceId !== agent.workspaceId) return null;
+    // A binding left behind (its prune failed) after the card moved and detached is not managed (TASK-MOVE-PROJECT-SPEC §3.5).
+    const card = (await store.read()).tasks.find((t) => t.id === identity.taskId);
+    if (card && card.workspaceId !== identity.workspaceId) return null;
     return identity;
   };
   server.addHook("agent.create.after", async (event, { paseo }) => {

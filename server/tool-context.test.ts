@@ -45,3 +45,12 @@ test("pruneContexts preserves unreadable files", async () => {
   await x.secrets.pruneContexts(new Set(["live"]));
   expect(await readdir(join(x.dir, "sessions"))).toContain("broken.json");
 });
+
+test("with the cards' workspaces, a card moved away from a session's workspace loses that binding (TASK-MOVE-PROJECT-SPEC §3.5)", async () => {
+  const x = await setup();
+  const moved = new Map([["live", "unbound-live"], ["gone", "w2"]]);
+  expect(ids(await x.secrets.managedSessions(moved))).toEqual(["c-gone"]);
+  expect(await x.secrets.pruneContexts(moved)).toBe(2);
+  expect(await x.secrets.managedIdentity("a-live")).toBeNull();
+  expect(await x.secrets.managedIdentity("c-gone")).toEqual(x.c);
+});

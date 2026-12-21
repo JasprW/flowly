@@ -697,6 +697,14 @@ export const taskDeletion = z.strictObject({
   acknowledgeWarnings: z.boolean().default(false),
 });
 export type TaskDeletion = z.infer<typeof taskDeletion>;
+/** Move a card to another project (TASK-MOVE-PROJECT-SPEC §3). */
+export const taskProjectMove = z.strictObject({
+  id: z.string().min(1).max(200),
+  revision: z.number().int(),
+  projectId: z.string().min(1).max(200),
+  status: statusSchema,
+});
+export type TaskProjectMove = z.infer<typeof taskProjectMove>;
 export const projectEdit = z.strictObject({
   id: z.string(),
   revision: z.number().int(),

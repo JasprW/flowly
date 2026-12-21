@@ -41,7 +41,7 @@ import { backgroundWorkspaces, type BackgroundWorkspaces } from "./background-wo
 import { daemonRemoveAgent, type RemoveAgent } from "./summarizer-remove";
 import { logFailure } from "./error-report";
 import { BackgroundJobs } from "./background-jobs";
-import { displaceNotes, guardrailsStore, memoryOn, pruneArchived, removeProjectGuardrails, removeTaskGuardrails, type GuardrailsStore } from "./guardrails";
+import { displaceNotes, guardrailsStore, memoryOn, pruneArchived, moveTaskGuardrails, movingNotes, removeProjectGuardrails, removeTaskGuardrails, type GuardrailsStore } from "./guardrails";
 
 export { memoryOn, setMemoryEverywhere } from "./guardrails";
 
@@ -129,7 +129,7 @@ export class MemoryService {
   /** The page also shows this in-memory state, including runs that make no store write. */
   onRunningChange: (() => void) | null = null;
   /** Cards whose review is running or waiting (shown as "Reviewing…"). */
-  private running = new Set<string>();
+  private running = new Map<string, number>();
   /** One review at a time per project (§4.2). */
   private queues = new Map<string, Promise<unknown>>();
   /** Reviews and recall counts started without awaiting them; idle() lets tests wait for them. */
@@ -168,7 +168,7 @@ export class MemoryService {
   }
   /** Cards whose finished-card review is running. */
   runningTasks() {
-    return [...this.running];
+    return [...this.running.keys()];
   }
 
   // ---- Reads ----------------------------------------------------------------------
@@ -275,6 +275,15 @@ export class MemoryService {
   removeTask(taskId: string) {
     return removeTaskGuardrails(this.store, taskId, this.iso());
   }
+  /** Card moved to another project (TASK-MOVE-PROJECT-SPEC §3.5). */
+  moveTask(taskId: string, from: string, to: string) {
+    return moveTaskGuardrails(this.store, taskId, from, to, this.iso());
+  }
+  /** The notes a move would take and leave (TASK-MOVE-PROJECT-SPEC §2). */
+  async movingNotes(taskId: string, projectId: string) {
+    const { move, kept } = movingNotes((await this.store.read()).entries, projectId, taskId);
+    return { notes: move.length, kept };
+  }
   /** Project Remove (§3.5): everything of the project, backed up first. */
   removeProject(projectId: string, taskIds: ReadonlySet<string>) {
     return removeProjectGuardrails(this.store, projectId, taskIds, this.iso());
@@ -287,10 +296,12 @@ export class MemoryService {
    * as an answer (to the agent's question), feedback (on a delivery) or a message.
    * `before` is the board as it was when the turn started being recorded.
    */
-  async recordTurn(identity: { taskId: string; agentId: string }, timeline: readonly TurnItem[], board: Board) {
+  async recordTurn(identity: { taskId: string; agentId: string; workspaceId?: string }, timeline: readonly TurnItem[], board: Board) {
     const task = board.tasks.find((t) => t.id === identity.taskId);
     const project = board.projects.find((p) => p.id === task?.projectId);
     if (!task || !project || !memoryOn(project)) return;
+    // A turn of a session the card left (moved to another project and detached, TASK-MOVE-PROJECT-SPEC §3.2) adds nothing.
+    if (identity.workspaceId && task.workspaceId !== identity.workspaceId) return;
     const at = this.iso();
     const clues: MemoryClue[] = [];
     // Answers given through a native question tool (AskUserQuestion, Codex request_user_input).
@@ -301,6 +312,11 @@ export class MemoryService {
     const own = this.openingClue(identity, timeline, board, task.id);
     if (own) clues.push({ id: randomUUID(), taskId: task.id, projectId: project.id, at, ...own });
     if (!clues.length) return;
+    // Re-read: the card may have moved and detached since that snapshot.
+    const live = (await this.board.read()).tasks.find((t) => t.id === task.id);
+    if (!live || (identity.workspaceId && live.workspaceId !== identity.workspaceId)) return;
+    // Tag them with the card's live project: a move committed since the snapshot has already transferred its clues.
+    for (const c of clues) c.projectId = live.projectId;
     await this.store.update((state) => {
       const known = new Set(state.clues.map((c) => c.id));
       const fresh = clues.filter((c) => !known.has(c.id));
@@ -355,7 +371,9 @@ export class MemoryService {
   // ---- Finished-card review (§4.2) -------------------------------------------------
 
   private setRunning(taskId: string, running: boolean) {
-    if (running) this.running.add(taskId);
+    // Counted: a manual review can be queued while another of the same card runs; the card is idle when all have ended.
+    const count = (this.running.get(taskId) || 0) + (running ? 1 : -1);
+    if (count > 0) this.running.set(taskId, count);
     else this.running.delete(taskId);
     this.onRunningChange?.();
   }
@@ -493,10 +511,15 @@ export class MemoryService {
   private async recordRetro(m: Awaited<ReturnType<MemoryService["material"]>>, taskId: string, candidates: ReturnType<typeof fitCandidate>[]) {
     const added: MemoryEntry[] = [];
     const dropped: string[] = [];
+    // The card may have moved to another project while its review ran: its notes follow it (TASK-MOVE-PROJECT-SPEC §3.5).
+    const projectId = candidates.length && m ? (await this.board.read()).tasks.find((t) => t.id === taskId)?.projectId || m.project.id : "";
+    const here = m && projectId !== m.project.id ? new Set((await this.store.read()).entries.filter((e) => e.projectId === projectId).map((e) => e.id)) : null;
     for (const c of candidates) {
       if (!m) break;
       try {
-        added.push(await this.propose({ ...c, projectId: m.project.id, taskId, by: "retro", evidence: c.evidence || undefined }));
+        // A note it would replace stayed in the old project: keep the candidate as a new note instead.
+        const foreign = !!c.supersedes && !!here && !here.has(c.supersedes);
+        added.push(await this.propose({ ...c, ...(foreign ? { supersedes: undefined } : {}), projectId, taskId, by: "retro", evidence: c.evidence || undefined }));
       } catch (e) {
         if (e instanceof MemoryError && e.code === "MEMORY_DUPLICATE") continue;
         dropped.push(e instanceof Error ? e.message : String(e));
@@ -506,7 +529,7 @@ export class MemoryService {
       state.retros = state.retros.filter((r) => r.taskId !== taskId);
       state.retros.push({ taskId, at: this.iso(), ...(m?.latestId ? { summaryId: m.latestId } : {}), ...(m?.clueAt ? { clueAt: m.clueAt } : {}) });
       state.errors = state.errors.filter((e) => e.taskId !== taskId);
-      if (dropped.length && m) state.errors.push({ taskId, projectId: m.project.id, at: this.iso(), message: `${dropped.length} suggestion(s) not kept: ${dropped[0]}`.slice(0, 500) });
+      if (dropped.length && m) state.errors.push({ taskId, projectId: projectId || m.project.id, at: this.iso(), message: `${dropped.length} suggestion(s) not kept: ${dropped[0]}`.slice(0, 500) });
       // Clues stay 30 days after a review, for a rerun.
       const cutoff = this.now() - memoryLimits.clueDays * DAY_MS;
       const reviewed = new Set(state.retros.filter((r) => Date.parse(r.at) < cutoff).map((r) => r.taskId));
