@@ -1,6 +1,6 @@
 import { laneName, laneProblem } from "../shared/lanes";
 import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { JsonBoardFile, StoreInvalidError, assertBoardInvariants, writeFileDurable, type BoardPersistence } from "./board-file";
 import { BoardStorage, type StorageOptions } from "./sqlite-storage";
@@ -499,7 +499,7 @@ export class BoardStore {
    * `keepWorkspace` it is detached from its workspace. Paseo resources are untouched.
    * The card's records are first written to `removed/task-<id>-moved-<time>.json`.
    */
-  moveTaskToProject(input: TaskProjectMove, keepWorkspace: boolean) {
+  moveTaskToProject(input: TaskProjectMove, keepWorkspace: boolean, workspaceDirectory?: string | null) {
     return this.mutate(async (board) => {
       const task = board.tasks.find((t) => t.id === input.id);
       if (!task) throw new Error("Task not found.");
@@ -536,6 +536,8 @@ export class BoardStore {
       task.position = Math.max(-1, ...board.tasks.filter((t) => t.projectId === target.id && t.status === input.status).map((t) => t.position)) + 1;
       task.projectId = target.id;
       task.status = input.status;
+      // "./" file artifacts are relative to the workspace (else the source path) the card leaves.
+      const oldBase = workspaceDirectory || task.sourcePath;
       task.sourcePath = target.primaryPath;
       task.repoPaths = [target.primaryPath];
       const detached = !keepWorkspace && !task.workspaceId.startsWith("unbound-");
@@ -549,7 +551,12 @@ export class BoardStore {
       task.revision++;
       task.updatedAt = movedAt;
       for (const idea of ideas) idea.projectId = target.id;
-      for (const a of board.artifacts) if (a.taskId === task.id) a.projectId = target.id;
+      for (const a of board.artifacts)
+        if (a.taskId === task.id) {
+          a.projectId = target.id;
+          // Detached: keep pointing at the same file instead of resolving against the new root (CARD-ARTIFACTS-SPEC §2.2 stores other files absolute).
+          if (!keepWorkspace && a.kind === "file" && a.target.startsWith("./") && oldBase) a.target = resolve(oldBase, a.target);
+        }
       for (const w of board.workpads) if (w.taskId === task.id) w.projectId = target.id;
       for (const link of links) {
         const other = otherEnd(link, task.id);

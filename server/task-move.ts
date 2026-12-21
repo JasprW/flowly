@@ -38,10 +38,14 @@ export class TaskMover {
 
   /** Whether the card's workspace directory is inside the target's repositories (§3.2). */
   private async keepsWorkspace(workspaceId: string, repos: string[], paseo: PaseoApi) {
-    if (workspaceId.startsWith("unbound-")) return false;
+    return (await this.workspace(workspaceId, repos, paseo)).keep;
+  }
+  /** Whether the binding stays, and the workspace directory "./" artifact targets are relative to. */
+  private async workspace(workspaceId: string, repos: string[], paseo: PaseoApi) {
+    if (workspaceId.startsWith("unbound-")) return { keep: false, directory: null };
     const workspace = await paseo.workspaces.ref(workspaceId).refresh();
-    if (!workspace?.workspaceDirectory) return false;
-    return (await repoMatcher(repos)(workspace.workspaceDirectory)).length > 0;
+    if (!workspace?.workspaceDirectory) return { keep: false, directory: null };
+    return { keep: (await repoMatcher(repos)(workspace.workspaceDirectory)).length > 0, directory: workspace.workspaceDirectory };
   }
 
   async check(id: string, paseo: PaseoApi) {
@@ -78,8 +82,8 @@ export class TaskMover {
     if (!target) throw new Error("Project not found.");
     const blockers = await this.blockers(input.id, paseo);
     if (blockers.length) throw new Error(blockers[0]);
-    const keep = await this.keepsWorkspace(task.workspaceId, target.repos, paseo);
-    const moved = await this.store.moveTaskToProject(input, keep);
+    const { keep, directory } = await this.workspace(task.workspaceId, target.repos, paseo);
+    const moved = await this.store.moveTaskToProject(input, keep, directory);
     const incomplete: ("memory" | "flow")[] = [];
     const notes = await this.followers.moveNotes(moved.task.id, moved.from, target.id).catch((e) => {
       logFailure("Flowly project memory not moved:", e, moved.task.id);

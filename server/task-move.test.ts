@@ -38,6 +38,7 @@ async function setup() {
       { id: "i-other", taskId: "b", projectId: "p", agentId: "x", eventId: "e2", title: "Other", detail: "", rationale: "", context: "", status: "accepted", acceptedTaskId: "a", createdAt: at, updatedAt: at },
     );
     board.artifacts.push({ id: "art", taskId: "a", projectId: "p", role: "output", kind: "url", target: "https://example.com/pr/1", title: "PR", note: "", createdBy: "agent", agentId: "x", createdAt: at, updatedAt: at });
+    board.artifacts.push({ id: "art-file", taskId: "a", projectId: "p", role: "output", kind: "file", target: "./docs/spec.md", title: "Spec", note: "", createdBy: "agent", agentId: "x", createdAt: at, updatedAt: at });
     board.workpads.push({ taskId: "a", projectId: "p", revision: 1, acceptance: [{ id: "x", text: "Works", done: false, by: "agent", at }], updatedAt: at, updatedBy: "agent" });
   });
   await createLink(store, { kind: "blocks", from: "a", to: "b" });
@@ -46,7 +47,7 @@ async function setup() {
 
 test("the move rewrites only the card's own records, removes its links and detaches it (§3.4)", async () => {
   const { root, store } = await setup();
-  const result = await store.moveTaskToProject({ id: "a", revision: 3, projectId: "q", status: "in_review" }, false);
+  const result = await store.moveTaskToProject({ id: "a", revision: 3, projectId: "q", status: "in_review" }, false, "/ws/a");
   const board = await store.read();
   const a = board.tasks.find((t) => t.id === "a")!;
   expect(a).toMatchObject({ projectId: "q", status: "in_review", position: 5, revision: 4, workspaceId: "unbound-a", sourcePath: "/q", repoPaths: ["/q"] });
@@ -54,7 +55,11 @@ test("the move rewrites only the card's own records, removes its links and detac
   expect(a.baseRef).toBeUndefined();
   expect(result).toMatchObject({ from: "p", detached: true, ideas: 1, linksRemoved: 1 });
   expect(board.ideas.map((i) => [i.id, i.projectId])).toEqual([["i-own", "q"], ["i-other", "p"]]);
-  expect(board.artifacts[0].projectId).toBe("q");
+  expect(board.artifacts.map((x) => [x.id, x.projectId, x.target])).toEqual([
+    ["art", "q", "https://example.com/pr/1"],
+    // A detached card's workspace file keeps pointing at the same file (absolute in the old workspace).
+    ["art-file", "q", "/ws/a/docs/spec.md"],
+  ]);
   expect(board.workpads[0].projectId).toBe("q");
   expect(board.links).toEqual([]);
   expect(board.tasks.find((t) => t.id === "b")!.revision).toBe(3);
