@@ -31,7 +31,7 @@ async function setup() {
         Authorization: authorization,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ action, input: ["recall", "search", "external", "ticket"].includes(action) ? input : { responseDetail: "full", ...(input as object) } }),
+      body: JSON.stringify({ action, input: ["recall", "search", "external", "ticket", "edit_card"].includes(action) ? input : { responseDetail: "full", ...(input as object) } }),
     });
     return { status: response.status, ...(await response.json()) };
   };
@@ -45,7 +45,7 @@ test("MCP initialize/list can precede actor creation; live calls require SDK con
   // This suite owns the legacy full-output contract; compact defaults have their own transport suite.
   const mcp = async (method: string, params: unknown, id = 1) => {
     const call = params as { name?: string; arguments?: object };
-    if (method === "tools/call" && !["flowly_recall", "flowly_search", "flowly_read_external", "flowly_read_ticket"].includes(call.name || ""))
+    if (method === "tools/call" && !["flowly_recall", "flowly_search", "flowly_read_external", "flowly_read_ticket", "flowly_edit_card"].includes(call.name || ""))
       params = { ...call, arguments: { responseDetail: "full", ...call.arguments } };
     const response = await fetch(x.url + "mcp", {
       method: "POST",
@@ -97,6 +97,7 @@ test("MCP initialize/list can precede actor creation; live calls require SDK con
     "flowly_set_type",
     "flowly_suggest_next_moves",
     "flowly_update_workpad",
+    "flowly_edit_card",
   ]);
   // flowly_propose_review_rules is gone (GUARDRAILS-SPEC §9).
   // The setup gate and the workpad's own revision are part of the tool schemas (WORKPAD-SPEC §3, CARD-SETUP-SPEC §3.4).
@@ -592,6 +593,44 @@ test("flowly_search over HTTP and the CLI: this project only, own card excluded,
   const cli = await run(process.execPath, [prepared.cliPath, "--context-file", prepared.contextFile, "search", "--query", "searchable"], { env: { ...process.env, PASEO_AGENT_ID: "actor" } });
   expect(JSON.parse(cli.stdout)).toEqual(http);
   await expect(run(process.execPath, [prepared.cliPath, "--context-file", prepared.contextFile, "search", "--query", "x", "--limit", "zero"], { env: { ...process.env, PASEO_AGENT_ID: "actor" } })).rejects.toMatchObject({ stderr: expect.stringContaining("--limit") });
+});
+test("/api action edit_card reaches flowly_edit_card (AGENT-CARD-EDIT-SPEC §4.3)", async () => {
+  const x = await setup();
+  await x.server.prepareExisting("t", "actor", x.paseo);
+  await x.store.mutate((board) => {
+    const base = board.tasks[0];
+    board.tasks.push({ ...base, id: "u", workspaceId: "w-u", operationId: "u", title: "Triage target", tags: [] });
+  });
+  // The revision and the signed request come from get_task, and the target's revision from a search.
+  const ctx = (await x.api("get", {})).result;
+  x.server.agents.search = new SearchService({
+    board: () => x.store.read(),
+    summaries: { path: x.root + "/no-summaries.json", read: async () => [] },
+    memory: { path: x.root + "/no-memory.json", read: async () => [] },
+    memoryOn: () => true,
+    ideasOn: async () => true,
+    artifactsOn: async () => true,
+  });
+  const card = (await x.api("search", { query: "triage target" })).result.cards[0];
+  expect(card).toMatchObject({ taskId: "u", revision: 1 });
+  const input = {
+    expectedRevision: ctx.revision,
+    request: ctx.request,
+    cardId: card.taskId,
+    cardRevision: card.revision,
+    title: "Retitled over /api",
+    status: "cancelled",
+    note: "Triage from the comparison.",
+  };
+  expect((await x.api("edit_card", input)).result.card).toMatchObject({ id: "u", title: "Retitled over /api", status: "cancelled", revision: 2 });
+  const board = await x.store.read();
+  expect(board.tasks.find((t) => t.id === "u")!.title).toBe("Retitled over /api");
+  expect(board.events.filter((e) => e.taskId === "u").map((e) => [e.action, e.actor])).toEqual([
+    ["status_changed", "agent"],
+  ]);
+  // The session's own card is still refused, and the request stays usable for the next card of the batch.
+  expect((await x.api("edit_card", { ...input, cardId: "t", cardRevision: 1 })).error.code).toBe("INVALID_INPUT");
+  expect((await x.store.read()).tasks.find((t) => t.id === "t")!.revision).toBe(1);
 });
 test("port collision preserves discovery/key/board; after conflict removal listener recovers", async () => {
   const x = await setup(),

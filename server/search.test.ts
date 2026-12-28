@@ -325,6 +325,8 @@ describe("SearchService (§4, §6)", () => {
     const p = board().projects[0];
     const found = agentSearchResultSchema.parse(await s.forAgent(p, "a", agentSearchInputSchema.parse({ query: "shared" })));
     expect(found.cards.map((c) => c.taskId)).toEqual(["b"]);
+    // The card's revision, so the agent can pass it to flowly_edit_card (AGENT-CARD-EDIT-SPEC §1).
+    expect(found.cards[0].revision).toBe(1);
     expect(found.cards[0].summary!.length).toBeLessThanOrEqual(400);
     expect(found.cards[0].summary!.startsWith("state\n")).toBe(true);
     expect((await s.forAgent(p, "a", agentSearchInputSchema.parse({ query: "memhit" }))).cards).toEqual([]);
