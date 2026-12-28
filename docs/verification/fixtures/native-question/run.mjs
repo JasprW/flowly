@@ -62,7 +62,7 @@ try {
   if (!q) throw new Error('No AskUserQuestion request appeared');
   // Same reply as the card drawer's form (shared/permission-question.ts answerReply): first option of each question.
   const answers = {};
-  for (const x of q.input.questions) answers[x.header] = x.options[0].label;
+  for (const x of q.input.questions) answers[x.header] = answers[x.question] = x.options[0].label;
   await api.agents.ref(agentId).respondToPermission({ requestId: q.id, response: { behavior: 'allow', updatedInput: { ...q.input, answers } } });
   log('answered', { answers });
   for (let i = 0; i < 150; i++) {

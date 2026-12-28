@@ -87,9 +87,10 @@ export class AsyncQuestionTitles {
     const { titles, asked } = open;
     const answers = resolution.behavior === "allow" ? (resolution.updatedInput as { answers?: unknown } | undefined)?.answers : undefined;
     const pairs: { ask: string; text: string }[] = [];
-    // Paseo reads the answers as "Question <n>" and trims them, and refuses a missing one (CodexAsyncQuestions.prepareResponse).
+    // Paseo reads the answers by index or as "Question <n>" and trims them, and refuses a missing one (CodexAsyncQuestions.prepareResponse).
     for (const [i, ask] of titles.entries()) {
-      const value = answers && typeof answers === "object" ? (answers as Record<string, unknown>)[`Question ${i + 1}`] : undefined;
+      const given = answers && typeof answers === "object" ? (answers as Record<string, unknown>) : {};
+      const value = given[String(i)] ?? given[`Question ${i + 1}`];
       const text = typeof value === "string" ? value.trim() : "";
       if (!text) {
         put(this.closed, agentId, callId, true);
