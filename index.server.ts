@@ -516,7 +516,7 @@ export default function contribute(host: PluginServerContext) {
   server.handle(rpc.moveProject, (input) => store.moveProject(input));
   server.handle(rpc.updateProject, async (input, { paseo }) => {
     const before = (await store.read()).projects.find((p) => p.id === input.id);
-    const project = await store.updateProject(input);
+    const project = await service.updateProject(input);
     // Included again: read its last week once, like turning the switch on (§3.3).
     if (before?.workflowInsights === false && project.workflowInsights !== false && (await workflowValues()).enabled)
       void workflow.backfill(project.id, paseo).catch(() => undefined);

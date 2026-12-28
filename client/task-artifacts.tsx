@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useContext, useEffect, useMemo, useState } from "react";
 import { Image, Pressable, View } from "react-native";
 import { Icon, useToast } from "@getpaseo/plugin/client/react-native";
 import { openExternalUrl, useRpc } from "@getpaseo/plugin/client";
@@ -10,6 +10,7 @@ import { Modal } from "./modal";
 import { IdeaRow, useExitList } from "./task-ideas";
 import { useTaskDetail, invalidateCardViews } from "./card-detail-query";
 import { SessionMarkdown } from "./session-content";
+import { FileLinkContext, type FileLinkScope } from "./file-links";
 import { PagedRows, Section, ShowMore, pageSize, type SectionState } from "./disclosure";
 import { FocusTarget, Marked, limitFor, useFocusTarget, useMark } from "./drawer-focus";
 import { AiMark, Actions, Button, Choices, Field, IconButton, Label, Notice, Theme, font, message, space, touch, useTheme, noFocusRing } from "./ui";
@@ -333,6 +334,15 @@ function ArtifactForm({ task, artifact, onClose }: { task: Task; artifact: Artif
 /** Read-only view of a file artifact (CARD-ARTIFACTS-SPEC §6.2), loaded once per opening. */
 function ArtifactPreview({ artifact, onClose }: { artifact: Artifact; onClose(): void }) {
   const theme = useTheme();
+  const fileLinks = useContext(FileLinkContext);
+  const scopedLinks: FileLinkScope | null = fileLinks && {
+    directory: artifact.target.replace(/[^/\\]+$/, ""),
+    open(target) {
+      if (!fileLinks.open(target)) return false;
+      onClose();
+      return true;
+    },
+  };
   const read = useRpc(rpc.previewArtifact);
   const preview = useQuery({
     queryKey: ["flowly", "artifact-preview", artifact.id, artifact.updatedAt],
@@ -358,7 +368,9 @@ function ArtifactPreview({ artifact, onClose }: { artifact: Artifact; onClose():
             ) : data?.type === "text" ? (
               // The host modal body is the only scroll view: a nested one fights it for the pan on phones.
               data.markdown ? (
-                <SessionMarkdown text={data.text} />
+                <FileLinkContext.Provider value={scopedLinks}>
+                  <SessionMarkdown text={data.text} />
+                </FileLinkContext.Provider>
               ) : (
                 <Label size={font.sm} selectable mono>{data.text}</Label>
               )

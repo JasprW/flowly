@@ -10,6 +10,7 @@ import { SidebarEntry } from "./client/sidebar";
 import { intentParams, type BoardIntent } from "./client/shortcuts";
 import { deviceLocale, msg, setLocale, t } from "./shared/i18n";
 import { loadCatalog } from "./client/catalog";
+import { fileLayoutOf } from "./client/file-links";
 import { perfEarly, perfNow } from "./client/perf";
 import { i18nCatalog } from "./shared/rpc";
 
@@ -65,10 +66,11 @@ export default function contribute(client: PluginClientContext) {
   // Command Center entries are registered once, before any setting can be read: they follow the device language.
   const device = deviceLocale();
   setLocale(device);
+  const fileLayout = fileLayoutOf(client);
   client.addScreen({
     id: "board",
     title: "Flowly",
-    Component: BoardScreen,
+    Component: (props) => <BoardScreen {...props} fileLayout={fileLayout} />,
   });
   client.addSidebarHeaderItem({
     id: "board",
@@ -80,7 +82,7 @@ export default function contribute(client: PluginClientContext) {
     title: "Flowly",
     icon: "PanelsTopLeft",
     context: "workspace",
-    Component: WorkspaceBoard,
+    Component: (props) => <WorkspaceBoard {...props} fileLayout={fileLayout} />,
   });
   // The progress summary as a row in Paseo's own timeline (NATIVE-SESSION-SPEC §5).
   client.addTimelineRenderer({

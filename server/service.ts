@@ -15,7 +15,7 @@ import { promisify } from "node:util";
 import { BoardStore } from "./store";
 import { readSnapshot, SnapshotInvalidError, type ProjectSnapshot } from "./project-folder";
 import { linkLimits, operationReusedMessage } from "../shared/model";
-import type { ProjectInput, TaskInput, Task, Board, LinkedProjectInput, ProjectLinksEdit, Project, ProjectRemoval } from "../shared/model";
+import type { ProjectInput, TaskInput, Task, Board, LinkedProjectInput, ProjectLinksEdit, Project, ProjectEdit, ProjectRemoval } from "../shared/model";
 import { effectiveRepos, sessionContext } from "../shared/scope";
 import { cardImageContextLine } from "./card-images";
 import { setupContextLine, setupMissing } from "../shared/card-setup";
@@ -32,6 +32,17 @@ import { runPaseo } from "./paseo-cli";
 const execute = promisify(execFile);
 type RemoveResult = z.infer<typeof removeProjectRpc.output>;
 type RestoreCheck = z.infer<typeof restoreProjectCheckRpc.output>;
+/** Why a Paseo CLI call failed: the message of its `--json` error (log lines may precede it), else the last line printed. */
+function cliReason(e: unknown) {
+  const text = String((e as { stderr?: string }).stderr || (e as Error).message || e).trim();
+  try {
+    const parsed = JSON.parse(text.slice(text.search(/^\{/m))) as { error?: { message?: unknown } };
+    if (typeof parsed.error?.message === "string" && parsed.error.message) return parsed.error.message;
+  } catch {
+    // Not a JSON error.
+  }
+  return text.split("\n").pop() || "unknown error";
+}
 export async function resolveWorktreeBaseRef(
   sourcePath: string,
   requested: string,
@@ -360,6 +371,25 @@ export class BoardService {
     };
   }
   /**
+   * Saves a project edit; a changed title also renames the native project
+   * (PHASE-01-SPEC §3). The board is saved first and stands if Paseo fails.
+   */
+  async updateProject(input: ProjectEdit): Promise<Project & { paseoNameError?: string }> {
+    const before = (await this.store.read()).projects.find((p) => p.id === input.id)?.title;
+    const project = await this.store.updateProject(input);
+    if (project.title === before) return project;
+    try {
+      // `--`: a title may start with a dash.
+      await runPaseo(["project", "rename", "--home", paseoHome(), "--json", "--", project.paseoProjectId, project.title], {
+        timeout: 30000,
+        maxBuffer: 1024 * 1024,
+      });
+      return project;
+    } catch (e) {
+      return { ...project, paseoNameError: cliReason(e) };
+    }
+  }
+  /**
    * Removes the board project; with `alsoPaseo` then removes the native
    * project too (Paseo has no project archive; its removal keeps all files).
    * The board removal comes first so a failed Paseo step never strands cards.
@@ -385,8 +415,7 @@ export class BoardService {
         const ids = (JSON.parse(stdout) as { removedWorkspaceIds?: string[] }).removedWorkspaceIds ?? [];
         return { ...removed, paseo: { removed: true, workspaces: ids.length, error: "" } };
       } catch (e) {
-        const reason = String((e as { stderr?: string }).stderr || (e as Error).message || e).trim().split("\n").pop() || "unknown error";
-        return { ...removed, paseo: { removed: false, workspaces: 0, error: reason } };
+        return { ...removed, paseo: { removed: false, workspaces: 0, error: cliReason(e) } };
       }
     });
   }

@@ -5,6 +5,7 @@ import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type
 import { Animated, Platform, Pressable, View, useWindowDimensions, type GestureResponderEvent } from "react-native";
 import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/react-native";
 import { Modal, useAfterModalClose } from "./modal";
+import { WorkspaceFileLinks, type FileLayout } from "./file-links";
 import {
   usePaseo,
   useRpc,
@@ -210,7 +211,13 @@ const noTurnFacts: ReadonlyMap<string, { latestTurn?: { action: string; at: stri
 const appliedAttentionTokens = new Set<string>();
 const consumedIntents = new Set<string>();
 
-export function BoardScreen(props: PluginSurfaceProps & { workspaceId?: string; params?: PluginScreenParams }) {
+type BoardScreenProps = PluginSurfaceProps & {
+  workspaceId?: string;
+  params?: PluginScreenParams;
+  fileLayout?: FileLayout;
+};
+
+export function BoardScreen(props: BoardScreenProps) {
   return (
     <LocaleRoot>
       <BoardSurface {...props} />
@@ -218,7 +225,7 @@ export function BoardScreen(props: PluginSurfaceProps & { workspaceId?: string; 
   );
 }
 
-function BoardSurface(props: PluginSurfaceProps & { workspaceId?: string; params?: PluginScreenParams }) {
+function BoardSurface(props: BoardScreenProps) {
   // Wide surfaces get anchored menus; compact surfaces keep the bottom sheet.
   const windowWidth = useWindowDimensions().width;
   const [surfaceWidth, setSurfaceWidth] = useState(0);
@@ -237,9 +244,7 @@ function BoardSurface(props: PluginSurfaceProps & { workspaceId?: string; params
 }
 
 function BoardContent(
-  props: PluginSurfaceProps & {
-    workspaceId?: string;
-    params?: PluginScreenParams;
+  props: BoardScreenProps & {
     surfaceWidth: number;
     onSurfaceWidth: (width: number) => void;
   },
@@ -1702,6 +1707,7 @@ function BoardContent(
         />
       )}
       <CardDetailProvider hostId={props.host.id} task={drawer.item.task} active={drawer.active} initialRead={false}>
+      <WorkspaceFileLinks layout={props.fileLayout} navigation={props.navigation} hostId={props.host.id} workspaceId={drawer.item.task.workspaceId}>
       <TaskDrawer
         key={drawer.item.task.id}
         active={drawer.active}
@@ -1742,6 +1748,7 @@ function BoardContent(
         sectionOpen={JSON.stringify(view.values?.drawerOpen || {})}
         focus={drawerFocus?.taskId === drawer.item.task.id ? drawerFocus : undefined}
       />
+      </WorkspaceFileLinks>
       </CardDetailProvider>
     </Animated.View>
   );
@@ -2852,7 +2859,7 @@ function KeyHint({ children }: { children: string }) {
 }
 
 
-export function WorkspaceBoard(props: PluginWorkspacePanelProps) {
+export function WorkspaceBoard(props: PluginWorkspacePanelProps & Pick<BoardScreenProps, "fileLayout">) {
   return <BoardScreen {...props} workspaceId={props.workspaceId} />;
 }
 

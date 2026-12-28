@@ -6,6 +6,20 @@
 
 # Implementation progress
 
+## Renaming a project also renames the Paseo project (card "修改project name同步修改paseo workspace名") — 2026-12-28
+
+- User decision: sync automatically, no switch; replaces "Renaming the board does not rename the native project". Contract: [PHASE-01-SPEC](PHASE-01-SPEC.md) §3.
+- Code: `BoardService.updateProject` saves the board, then runs `paseo project rename` when the title changed; a failure returns `paseoNameError` and Edit project shows a toast (1 new string, all catalogs). The reason is now read from the CLI's JSON error; the old "last line" rule gave only `}` and also affected Remove from Paseo.
+- Checks: typecheck and the full suite pass (1681 passed, 6 skipped); `server/project-rename-paseo.test.ts` covers rename, unchanged title, refused edit and Paseo failure. On Paseo 0.22.4 a throwaway native project was renamed through the service and removed afterwards. UNRUN: the Edit project form and its toast in the app; Paseo 0.15 (the manifest minimum).
+- No tour, tip or heartbeat change: the rename happens inside the existing form.
+
+## Open Markdown file links in Paseo — 2026-12-18
+
+- File links in agent replies, card descriptions and local Markdown artifacts open in the card's Paseo workspace using the public file panel API available from 0.19. Clients without the API still copy paths for links they previously recognized. See [SESSION-UX-SPEC](SESSION-UX-SPEC.md#local-file-links).
+- Review follow-up covers decoded copy paths for localhost and Windows file URLs, named Markdown fragments, and line hints on extensionless filenames.
+- The existing link is the entry point, so no welcome tour item or tip is needed. This action needs no heartbeat field.
+- Typecheck, the full suite and the Paseo browser checks are recorded in [file link verification](verification/local-file-links.md).
+
 ## New task instruction images (card "first Instruction无法插入图片") — 2026-12-02
 
 - Report: New task's Instruction field took no images (on 2026-11-13 they had been merged into the description). User decision 2026-12-02: bring them back beside the description images. Spec: [CARD-IMAGES-SPEC](CARD-IMAGES-SPEC.md) §4.2, [FORM-DRAFTS-SPEC](FORM-DRAFTS-SPEC.md) §2.1, [SESSION-PANE-SPEC](SESSION-PANE-SPEC.md) §6.
