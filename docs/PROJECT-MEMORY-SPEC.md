@@ -262,7 +262,7 @@ agent 提候选前、复盘提炼时、人审阅时，都用同一组规则，�
 **线索采集**（规则，`server/memory.ts`）。在 `agent.turn_ended` 时，取本轮 timeline 开头的 `user_message`，经过下面的过滤后记一条线索。用户自己写的每条消息都记，并按场景标出类型，复盘时据此给权重：
 
 - `answer`：本轮开始前，这个 session 在本卡最后一次报告是 `kind=question`，且之后没有新的报告 → 同时记下问题（`ask`，取自该报告的 note）；
-- `answer`：本轮 timeline 里有用户通过原生提问工具给出的回答 → 每个问题记一条，`ask` 是问题，`text` 是回答。回答很短也记（有问题作上下文），只过滤空回答，以及问题或回答里含密钥的（问题也会保存，2026-12-28 用户同意）。格式于 2026-10-22 用本机真实 timeline 和 Paseo 源码核对（`shared/memory.ts` 的 `questionAnswers`）：
+- `answer`：本轮 timeline 里有用户通过原生提问工具给出的回答 → 每个问题记一条，`ask` 是问题，`text` 是回答。回答很短也记（有问题作上下文），只过滤空回答，以及问题和回答连起来看含密钥的（问题也会保存，2026-12-28 用户同意）。格式于 2026-10-22 用本机真实 timeline 和 Paseo 源码核对（`shared/memory.ts` 的 `questionAnswers`）：
   - **Claude `AskUserQuestion`**：同一轮里一条已完成的 `tool_call`。问题在 `detail.input.questions[].question`，回答在 `detail.output.output` 里，形如 `"问题"="回答"`。外层句子随 Claude Code 版本不同（实测有 `Your questions have been answered: …` 和 `The user answered: …` 两种），所以只解析引号对。
     Paseo 0.22 起，已回答的提问只留纯文本（`detail.type = "plain_text"`，2026-12-28 用真实 timeline 核对）：`label` 是第一个有回答的问题原文，`text` 是每题一段“问题\n回答”，段间空一行。后面的问题和回答里的段落在文本里无法区分，所以逐题的问答取自权限钩子记下的结构化问题和回答（AUTO-REVIEW-SPEC §4.2）。钩子没有记录时（例如回答后插件重载过），第一个问题之后没有空行就按一题记；有空行则边界不明，不记线索，避免把 agent 的问题当成用户的话。
   - **Codex `request_user_input`（同步）**：同一轮里一条已完成的 `tool_call`，`metadata.questions[]`（`id`、`question`）加 `metadata.answers`（按问题 id 的回答数组，多选用 “, ” 连接）。
