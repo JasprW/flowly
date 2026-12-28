@@ -334,6 +334,13 @@ test("several Claude answers on Paseo 0.22 become one clue each from the hook's 
   ]);
 });
 
+test("an answer whose question holds a secret is not kept; the other answers of the call are", async () => {
+  const x = await setup();
+  const item = { type: "tool_call", callId: "toolu_1", name: "AskUserQuestion", status: "completed", detail: { type: "plain_text", label: "How long?", text: "" } };
+  await x.memory.recordTurn(x.identity, [item], await x.store.read(), () => [{ ask: "How long?", text: "7" }, { ask: `Keep ghp_${"a".repeat(24)}?`, text: "No" }]);
+  expect((await x.memory.store.read()).clues.map((c) => [c.ask, c.text])).toEqual([["How long?", "7"]]);
+});
+
 test("the finished-card review stores at most one general memory with evidence, hard-deletes its session, and does not rerun without new material", async () => {
   const x = await setup();
   x.memory.attach(x.model);

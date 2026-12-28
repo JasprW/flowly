@@ -296,8 +296,8 @@ export class MemoryService {
     const clues: MemoryClue[] = [];
     // Answers given through a native question tool (AskUserQuestion, Codex request_user_input).
     for (const qa of questionAnswers(timeline, exact)) {
-      // It may hold the agent's own questions, which are not something the user said.
-      if (qa.unsure) continue;
+      // Unsure text may hold the agent's own questions, which are not something the user said; the question is stored too.
+      if (qa.unsure || containsSecret(qa.ask)) continue;
       const text = answerText(qa.text);
       if (text) clues.push({ id: `${identity.agentId}:${qa.id}`, taskId: task.id, projectId: project.id, at, kind: "answer", ask: qa.ask.slice(0, memoryLimits.clueText), text });
     }
