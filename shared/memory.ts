@@ -335,7 +335,7 @@ export function questionAnswers(items: readonly TurnItem[], exact?: ExactAnswers
       (Array.isArray(input.questions) ? input.questions : []).forEach((q, i) => {
         if (!isRecord(q)) return;
         const question = str(q.question).trim();
-        const answer = (pairs.get(question) ?? (str(answers[str(q.question)]) || str(answers[str(q.header)]))).trim();
+        const answer = (pairs.get(question) ?? str(answers[str(q.question)] ?? answers[str(q.header)])).trim();
         if (question && answer) out.push({ id: `${callId}:${i}`, ask: question, text: answer });
       });
     } else if (item.type === "tool_call" && item.name === "request_user_input" && item.status === "completed" && isRecord(item.metadata)) {

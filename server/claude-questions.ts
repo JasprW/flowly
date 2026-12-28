@@ -29,7 +29,7 @@ export class ClaudeQuestions {
     put(this.pending, agentId, request.id, { callId, questions: asked.map((q) => ({ question: str(record(q).question), header: str(record(q).header) })) });
   }
 
-  /** Pairs the answers with their questions as Paseo reads them: by the full question, then by the header. */
+  /** Pairs the answers with their questions by the full question, or by the header when that key is missing (a blank answer stays blank). */
   resolved(agentId: string, requestId: string, resolution: Resolution): void {
     const open = this.pending.get(agentId)?.get(requestId);
     if (!open) return;
@@ -37,7 +37,7 @@ export class ClaudeQuestions {
     if (resolution.behavior !== "allow") return;
     const answers = record(record(resolution.updatedInput).answers);
     const pairs = open.questions
-      .map((q) => ({ ask: q.question.trim(), text: str(answers[q.question]).trim() || str(answers[q.header]).trim() }))
+      .map((q) => ({ ask: q.question.trim(), text: str(answers[q.question] ?? answers[q.header]).trim() }))
       .filter((p) => p.ask && p.text);
     if (pairs.length) put(this.answered, agentId, open.callId, pairs);
   }

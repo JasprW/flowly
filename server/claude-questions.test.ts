@@ -22,6 +22,10 @@ test("pairs each question with its own answer under the tool call's id", () => {
     { ask: "Which name?", text: "Rerun" },
   ]);
   expect(q.answers("a2", "toolu_1")).toBeUndefined();
+  // Left blank on purpose: never the answer of another question with the same header.
+  q.remember("a1", ask("y", "toolu_2", { question: "Anything else?", header: "Scope" }, { question: "Keep the CLI?", header: "Scope" }));
+  q.resolved("a1", "permission-y", allow({ "Anything else?": "", Scope: "No", "Keep the CLI?": "No" }));
+  expect(q.answers("a1", "toolu_2")).toEqual([{ ask: "Keep the CLI?", text: "No" }]);
 });
 
 test("keeps nothing for other requests, dismissals and requests without a tool call id, and stays within its limits", () => {

@@ -268,6 +268,8 @@ describe("native question answers (timelines checked 2026-10-22)", () => {
     const questions = [{ question: "Keep the API?", header: "Scope" }, { question: "Keep the CLI?", header: "Scope" }];
     const answers = { Scope: "No", "Keep the API?": "Yes", "Keep the CLI?": "No" };
     expect(questionAnswers([{ type: "tool_call", callId: "c", name: "AskUserQuestion", status: "completed", detail: { input: { questions, answers }, output: "" } }]).map((a) => a.text)).toEqual(["Yes", "No"]);
+    const blank = { ...answers, "Keep the API?": "" };
+    expect(questionAnswers([{ type: "tool_call", callId: "c", name: "AskUserQuestion", status: "completed", detail: { input: { questions, answers: blank }, output: "" } }]).map((a) => a.ask)).toEqual(["Keep the CLI?"]);
   });
   it("reads Codex request_user_input answers from the metadata", () => {
     const codex = {
