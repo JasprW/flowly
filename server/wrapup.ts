@@ -9,7 +9,7 @@ import { runningBackgroundWork } from "../shared/background-work";
 const execute = promisify(execFile);
 type Git = (cwd: string, args: string[]) => Promise<string>;
 const defaultGit: Git = async (cwd, args) =>
-  (await execute("git", ["-C", cwd, ...args], { timeout: 10000, maxBuffer: 1 << 20 })).stdout;
+  (await execute("git", ["-C", cwd, ...args], { timeout: 10000, maxBuffer: 1 << 26 })).stdout;
 
 /**
  * The card workspace's user-facing sessions. The plugin's own short-lived
@@ -116,7 +116,8 @@ export class WrapupService {
       try {
         const [branch, status] = await Promise.all([
           this.git(directory, ["rev-parse", "--abbrev-ref", "HEAD"]),
-          this.git(directory, ["status", "--porcelain"]),
+          // Every untracked file counts, as in Paseo: a folder shown as one line would hide files added to it later.
+          this.git(directory, ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]),
         ]);
         // Commits reachable from no other local branch or remote, e.g. not yet
         // merged into main and not pushed. Merged work is not reported.
