@@ -128,7 +128,7 @@ try {
     for (const [slot, f] of Object.entries(ev.fixtures ?? {})) {
       if (!f?.cardId) continue;
       const task = (await rpc('board.read', {})).tasks.find((x) => x.id === f.cardId);
-      if (task) await log(`cleanup-${slot}-delete`, await rpc('tasks.delete', { id: task.id, revision: task.revision, archive: true, acknowledgeWarnings: true }));
+      if (task) await log(`cleanup-${slot}-delete`, await rpc('tasks.delete', { id: task.id, revision: task.revision, archive: true, acknowledgedWarnings: (await rpc('tasks.delete-check', { id: task.id })).warnings }));
     }
     await sleep(2500);
     const board = await rpc('board.read', {});

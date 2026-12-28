@@ -28,6 +28,7 @@ import type { z } from "zod";
 import type { removeProject as removeProjectRpc, restoreProjectCheck as restoreProjectCheckRpc } from "../shared/rpc";
 import { logFailure } from "./error-report";
 import { runPaseo } from "./paseo-cli";
+import { openLocalDaemon } from "./local-daemon";
 
 const execute = promisify(execFile);
 type RemoveResult = z.infer<typeof removeProjectRpc.output>;
@@ -42,6 +43,20 @@ function cliReason(e: unknown) {
     // Not a JSON error.
   }
   return text.split("\n").pop() || "unknown error";
+}
+/**
+ * COMPAT(sdk-local-daemon): removes a native project and its workspace records and keeps every directory on disk
+ * (PROJECT-REMOVE-SPEC). Not `paseo project delete`: since 0.22 the CLI also deletes the worktree folders Paseo made and
+ * refuses on warnings. The daemon keeps the older behavior for a connection that does not announce archive warnings,
+ * like this one.
+ */
+async function removeNativeProject(projectId: string) {
+  const client = await openLocalDaemon(paseoHome(), "flowly-project-remove", ["removeProject"], "This Paseo version cannot remove projects.");
+  try {
+    return (await client.removeProject(projectId)).removedWorkspaceIds;
+  } finally {
+    await client.close().catch(() => undefined);
+  }
 }
 export async function resolveWorktreeBaseRef(
   sourcePath: string,
@@ -408,11 +423,7 @@ export class BoardService {
       if (!check) return removed;
       if (!check.paseoExists) return { ...removed, paseo: { removed: false, workspaces: 0, error: "" } };
       try {
-        const stdout = await runPaseo(
-          ["project", "delete", check.paseoProjectId, "--home", paseoHome(), "--json"],
-          { timeout: 60000, maxBuffer: 1024 * 1024 },
-        );
-        const ids = (JSON.parse(stdout) as { removedWorkspaceIds?: string[] }).removedWorkspaceIds ?? [];
+        const ids = await removeNativeProject(check.paseoProjectId);
         return { ...removed, paseo: { removed: true, workspaces: ids.length, error: "" } };
       } catch (e) {
         return { ...removed, paseo: { removed: false, workspaces: 0, error: cliReason(e) } };

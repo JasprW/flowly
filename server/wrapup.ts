@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import type { BoardStore } from "./store";
 import type { WrapupCheck, WrapupResult } from "../shared/rpc";
 import { isSummarizer } from "../shared/summary";
+import { runningBackgroundWork } from "../shared/background-work";
 
 const execute = promisify(execFile);
 type Git = (cwd: string, args: string[]) => Promise<string>;
@@ -25,11 +26,35 @@ async function workspaceSessions(paseo: PaseoApi, workspaceId: string) {
     });
     for (const { agent } of page.entries)
       if (agent.workspaceId === workspaceId && !agent.archivedAt && !isSummarizer(agent))
-        // Paseo 0.16 counts a session's background tasks in its snapshot; older hosts leave it out (0).
-        sessions.push({ id: agent.id, status: agent.status, backgroundWork: agent.backgroundWork?.count ?? 0 });
+        sessions.push({ id: agent.id, status: agent.status, backgroundWork: runningBackgroundWork(agent.backgroundWork) });
     cursor = page.pageInfo.nextCursor ?? undefined;
   } while (cursor);
   return sessions;
+}
+
+type ArchiveResult = { archivedAt: string | null; error: string | null; warnings?: { code?: string; message: string }[] };
+
+/**
+ * Archives a workspace; `error` is empty when it worked. Paseo 0.22+ refuses, changing nothing, when it or a plugin has
+ * `warnings`. Only uncommitted changes the user has confirmed (`discardChanges`) are then sent again with `force`; any
+ * other warning is reported, since Flowly never showed it (MULTITASK-SPEC D).
+ */
+async function archiveWorkspace(paseo: PaseoApi, id: string, discardChanges: boolean): Promise<{ error: string }> {
+  // The pinned SDK does not type the options: before 0.22 the second argument is a request id, so it is sent only to a
+  // host that answered with warnings.
+  const archive = paseo.workspaces.archive as unknown as (id: string, options?: { force: true }) => Promise<ArchiveResult>;
+  try {
+    let result = await archive(id);
+    const warnings = result.warnings ?? [];
+    if (!result.archivedAt && warnings.length) {
+      if (!discardChanges || warnings.some((w) => w.code !== "worktree.uncommitted_changes"))
+        return { error: warnings.map((w) => w.message).join(" ") };
+      result = await archive(id, { force: true });
+    }
+    return { error: result.error || (result.archivedAt ? "" : "not archived") };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : String(e) };
+  }
 }
 
 /** Explicit, user-confirmed cleanup of a finished card's Paseo resources. */
@@ -131,7 +156,7 @@ export class WrapupService {
   }
 
   async run(
-    input: { id: string; revision: number; acknowledgeWarnings: boolean; keepCard?: boolean; purpose?: "wrapup" | "delete" },
+    input: { id: string; revision: number; acknowledgedWarnings: readonly string[]; keepCard?: boolean; purpose?: "wrapup" | "delete" },
     paseo: PaseoApi,
   ): Promise<WrapupResult> {
     await this.settle(input.id).catch(() => undefined);
@@ -140,18 +165,18 @@ export class WrapupService {
       throw new Error("Revision conflict: this card changed. Review the wrap-up again.");
     if (check.blockers.length)
       throw new Error(`Cannot ${input.purpose === "delete" ? "archive" : "wrap up"}: ${check.blockers.join(" ")}`);
-    if (check.warnings.length && !input.acknowledgeWarnings)
-      throw new Error(`Confirm the warnings first: ${check.warnings.join(" ")}`);
+    // The state may have changed since the dialog's check: only the exact warnings the user saw count as confirmed.
+    const unseen = check.warnings.filter((warning) => !input.acknowledgedWarnings.includes(warning));
+    if (unseen.length) throw new Error(`Confirm the warnings first: ${unseen.join(" ")}`);
     let archivedSessions = 0,
       archivedWorkspace = false;
     const failures: string[] = [];
     if (check.workspace) {
       if (check.archiveWorkspace) {
-        const result = await paseo.workspaces
-          .archive(check.workspace.id)
-          .catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e), archivedAt: null }));
-        if (result.error || !result.archivedAt)
-          failures.push(`Workspace: ${result.error || "not archived"}`);
+        // Every warning of this check is confirmed by now, uncommitted changes included when it found some.
+        const discardChanges = !!check.git?.uncommitted;
+        const { error } = await archiveWorkspace(paseo, check.workspace.id, discardChanges);
+        if (error) failures.push(`Workspace: ${error}`);
         else {
           archivedWorkspace = true;
           archivedSessions = check.sessions;
@@ -243,11 +268,9 @@ export class WrapupService {
     }
     const current = (await this.store.read()).tasks.find((t) => t.id === id);
     if (!current || current.archivedAt || (current.status !== "done" && current.status !== "cancelled") || current.revision !== check.revision) return;
-    const result = await paseo.workspaces
-      .archive(check.workspace.id)
-      .catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e), archivedAt: null }));
-    if (result.error || !result.archivedAt)
-      await record("workspace_auto_archive_skipped", `Archiving failed: ${result.error || "not archived"}. Use Wrap up to retry.`);
+    const { error } = await archiveWorkspace(paseo, check.workspace.id, false);
+    if (error)
+      await record("workspace_auto_archive_skipped", `Archiving failed: ${error.replace(/\.$/, "")}. Use Wrap up to retry.`);
     else
       await record(
         "workspace_auto_archived",

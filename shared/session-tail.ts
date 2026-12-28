@@ -56,6 +56,10 @@ export function slimTimeline(
 export const timelineCursorSchema = z.object({ epoch: z.string().min(1).max(200), seq: z.number().int() });
 export type TimelineCursor = z.infer<typeof timelineCursorSchema>;
 
+/** A rewind on Paseo 0.18+: the entries that start in `[retireFromSeq, seq)` left the conversation; the epoch stays. */
+export const timelineRetirementSchema = z.object({ seq: z.number().int(), retireFromSeq: z.number().int() });
+export type TimelineRetirement = z.infer<typeof timelineRetirementSchema>;
+
 /** One `sessions.tail` read with its paging state (SESSION-PANE-SPEC §1.4). */
 export const tailPageSchema = z.object({
   entries: z.array(tailEntrySchema),
@@ -65,6 +69,8 @@ export const tailPageSchema = z.object({
   hasNewer: z.boolean().optional(),
   /** The timeline was rewritten (stale cursor, reset): drop what is loaded and read again. */
   reset: z.boolean().optional(),
+  /** Rewinds inside the page's span; apply them to what is loaded before adding the entries. */
+  retirements: z.array(timelineRetirementSchema).optional(),
 });
 export type TailPage = z.infer<typeof tailPageSchema>;
 
@@ -119,7 +125,11 @@ export function refreshCursor(window: TimelineWindow): TimelineCursor | null {
 /** Adds an `after` page to the window; null when the window must be read again from the end. */
 export function mergeNewer(window: TimelineWindow, page: TailPage): TimelineWindow | null {
   if (page.reset || page.hasNewer || page.epoch !== window.epoch) return null;
-  return { ...window, entries: combine(window.entries, page.entries) };
+  const retired = (entry: TailEntry | undefined) =>
+    entry?.seqStart !== undefined && !!page.retirements?.some((r) => entry.seqStart! >= r.retireFromSeq && entry.seqStart! < r.seq);
+  // The rewind reached the loaded start, so the current turn begins somewhere older.
+  if (retired(window.entries[0])) return null;
+  return { ...window, entries: combine(window.entries.filter((entry) => !retired(entry)), page.entries) };
 }
 
 /**

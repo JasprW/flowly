@@ -47,12 +47,14 @@ export function daemonTarget(listen: unknown): DaemonTarget {
 const PID_READ_ATTEMPTS = 10;
 const PID_READ_DELAY_MS = 50;
 
+export type PidLock = { listen?: unknown; ownerEndpoint?: unknown };
+
 /**
- * `paseo.pid`'s `listen`. Paseo writes the file in place (created empty, then written; `listen`
+ * `paseo.pid`. Paseo writes the file in place (created empty, then written; `listen`
  * set later by truncating and rewriting), so a read can see it empty or half written: retry like
  * Paseo's own reader. No file, or still unreadable, means no daemon to reach right now.
  */
-export async function readListen(home: string, delayMs = PID_READ_DELAY_MS): Promise<unknown> {
+export async function readPidLock(home: string, delayMs = PID_READ_DELAY_MS): Promise<PidLock> {
   const path = join(home, "paseo.pid");
   for (let attempt = 1; ; attempt++) {
     let content: string;
@@ -64,8 +66,8 @@ export async function readListen(home: string, delayMs = PID_READ_DELAY_MS): Pro
       throw e;
     }
     try {
-      const lock = JSON.parse(content) as { listen?: unknown } | null;
-      if (lock && typeof lock === "object") return lock.listen;
+      const lock = JSON.parse(content) as PidLock | null;
+      if (lock && typeof lock === "object") return lock;
     } catch {
       // Empty or half written: Paseo is rewriting it.
     }
@@ -75,13 +77,21 @@ export async function readListen(home: string, delayMs = PID_READ_DELAY_MS): Pro
   }
 }
 
+/** COMPAT(local-credential): Paseo before 0.21.4; newer versions no longer write this file. */
+async function localCredential(home: string) {
+  const token = (await readFile(join(home, "local-credential"), "utf8").catch(() => "")).trim();
+  if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw new LocalDaemonUnavailable("The Paseo local credential is unavailable.");
+  return token;
+}
+
 /**
  * COMPAT(sdk-local-daemon): a short-lived local daemon connection for the few
  * daemon calls the plugin SDK (`PaseoApi`, @getpaseo/client 0.11.2) does not
  * expose yet: workspace restore, session unarchive (WORKSPACE-RESTORE-SPEC) and
  * clearing a session's native attention (SESSION-ATTENTION-SPEC). Connects the
- * way the `paseo` CLI does: the address from `paseo.pid` and the local
- * credential file. The token is never logged. `methods` must exist on this
+ * way the `paseo` CLI does: through the user-only owner socket in `paseo.pid`
+ * (`ownerEndpoint`, Paseo 0.21.4+, no credential), or on older versions the
+ * `listen` address with the local credential file. The token is never logged. `methods` must exist on this
  * Paseo version, otherwise `unsupported` is thrown. Callers close the client.
  */
 export async function openLocalDaemon(
@@ -90,15 +100,15 @@ export async function openLocalDaemon(
   methods: readonly (keyof DaemonClient)[],
   unsupported: string,
 ): Promise<DaemonClient> {
-  const target = daemonTarget(await readListen(home));
-  const token = (await readFile(join(home, "local-credential"), "utf8").catch(() => "")).trim();
-  if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw new LocalDaemonUnavailable("The Paseo local credential is unavailable.");
+  const lock = await readPidLock(home);
+  const target = daemonTarget(lock.ownerEndpoint || lock.listen);
+  const token = lock.ownerEndpoint ? null : await localCredential(home);
   const socketPath = target.socketPath;
   const client = new DaemonClient({
     url: target.url,
     clientId,
     clientType: "cli",
-    localCredential: () => token,
+    ...(token ? { localCredential: () => token } : {}),
     reconnect: { enabled: false },
     connectTimeoutMs: 5000,
     // Node's built-in WebSocket cannot use a socket; `ws` can, given the connection. `net`

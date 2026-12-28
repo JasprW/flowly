@@ -17,7 +17,7 @@ afterEach(async () => {
 async function setup(options: {
   kind?: string;
   status?: "done" | "cancelled" | "development";
-  agents?: { id: string; status: string; labels?: Record<string, string>; backgroundWork?: { count: number } }[];
+  agents?: { id: string; status: string; labels?: Record<string, string>; backgroundWork?: { count: number; runningCount?: number } }[];
   directory?: string;
   git?: (cwd: string, args: string[]) => Promise<string>;
   ownsWorkspace?: boolean;
@@ -78,7 +78,7 @@ test("clean worktree wraps up by archiving the workspace, then the card", async 
   const x = await setup({});
   const check = await x.service.check("t", x.paseo);
   expect(check).toMatchObject({ archiveWorkspace: true, blockers: [], warnings: [], sessions: 1 });
-  const result = await x.service.run({ id: "t", revision: 3, acknowledgeWarnings: false }, x.paseo);
+  const result = await x.service.run({ id: "t", revision: 3, acknowledgedWarnings: [] }, x.paseo);
   expect(result).toMatchObject({ archivedWorkspace: true, archivedSessions: 1 });
   expect(x.workspaceArchive).toHaveBeenCalledWith("w");
   expect(x.agentArchive).not.toHaveBeenCalled();
@@ -90,7 +90,7 @@ test("clean worktree wraps up by archiving the workspace, then the card", async 
 
 test("directory workspace keeps the workspace and archives only its sessions", async () => {
   const x = await setup({ kind: "directory", agents: [{ id: "a1", status: "idle" }, { id: "a2", status: "closed" }] });
-  const result = await x.service.run({ id: "t", revision: 3, acknowledgeWarnings: false }, x.paseo);
+  const result = await x.service.run({ id: "t", revision: 3, acknowledgedWarnings: [] }, x.paseo);
   expect(result).toMatchObject({ archivedWorkspace: false, archivedSessions: 2 });
   expect(x.workspaceArchive).not.toHaveBeenCalled();
   expect(x.agentArchive.mock.calls.map((c) => c[0])).toEqual(["a1", "a2"]);
@@ -99,7 +99,7 @@ test("directory workspace keeps the workspace and archives only its sessions", a
 test("running sessions and unfinished cards block; nothing is archived", async () => {
   const running = await setup({ agents: [{ id: "a1", status: "running" }] });
   expect((await running.service.check("t", running.paseo)).blockers[0]).toMatch(/still running/);
-  await expect(running.service.run({ id: "t", revision: 3, acknowledgeWarnings: true }, running.paseo)).rejects.toThrow(/Cannot wrap up/);
+  await expect(running.service.run({ id: "t", revision: 3, acknowledgedWarnings: [] }, running.paseo)).rejects.toThrow(/Cannot wrap up/);
   expect(running.workspaceArchive).not.toHaveBeenCalled();
   const open = await setup({ status: "development" });
   expect((await open.service.check("t", open.paseo)).blockers).toContain("Only Done or Cancelled cards can be wrapped up.");
@@ -109,7 +109,7 @@ test("a session with background tasks still running blocks like a running one (P
   const working = await setup({ agents: [{ id: "a1", status: "idle", backgroundWork: { count: 2 } }] });
   const check = await working.service.check("t", working.paseo);
   expect(check.blockers).toEqual(["1 session has background tasks still running. Stop them or wait for them to finish first."]);
-  await expect(working.service.run({ id: "t", revision: 3, acknowledgeWarnings: true }, working.paseo)).rejects.toThrow(/background tasks/);
+  await expect(working.service.run({ id: "t", revision: 3, acknowledgedWarnings: [] }, working.paseo)).rejects.toThrow(/background tasks/);
   expect(working.workspaceArchive).not.toHaveBeenCalled();
   const done = await setup({ agents: [{ id: "a1", status: "idle", backgroundWork: { count: 0 } }] });
   expect((await done.service.check("t", done.paseo)).blockers).toEqual([]);
@@ -125,10 +125,10 @@ test("warnings require acknowledgement; stale revision is rejected", async () =>
   const check = await x.service.check("t", x.paseo);
   expect(check.git).toEqual({ branch: "feature/x", uncommitted: 2, unpushed: 2 });
   expect(check.warnings).toHaveLength(2);
-  await expect(x.service.run({ id: "t", revision: 3, acknowledgeWarnings: false }, x.paseo)).rejects.toThrow(/Confirm the warnings/);
-  await expect(x.service.run({ id: "t", revision: 2, acknowledgeWarnings: true }, x.paseo)).rejects.toThrow(/Revision conflict/);
+  await expect(x.service.run({ id: "t", revision: 3, acknowledgedWarnings: [] }, x.paseo)).rejects.toThrow(/Confirm the warnings/);
+  await expect(x.service.run({ id: "t", revision: 2, acknowledgedWarnings: (await x.service.check("t", x.paseo)).warnings }, x.paseo)).rejects.toThrow(/Revision conflict/);
   expect(x.workspaceArchive).not.toHaveBeenCalled();
-  await x.service.run({ id: "t", revision: 3, acknowledgeWarnings: true }, x.paseo);
+  await x.service.run({ id: "t", revision: 3, acknowledgedWarnings: (await x.service.check("t", x.paseo)).warnings }, x.paseo);
   expect((await x.store.read()).events.at(-1)?.note).toMatch(/acknowledged/);
 });
 
@@ -137,9 +137,9 @@ test("partial failure leaves the card unarchived and a retry continues", async (
   x.agentArchive.mockImplementationOnce(async () => {
     throw new Error("boom");
   });
-  await expect(x.service.run({ id: "t", revision: 3, acknowledgeWarnings: false }, x.paseo)).rejects.toThrow(/card was not archived/);
+  await expect(x.service.run({ id: "t", revision: 3, acknowledgedWarnings: [] }, x.paseo)).rejects.toThrow(/card was not archived/);
   expect((await x.store.read()).tasks[0].archivedAt).toBeNull();
-  const result = await x.service.run({ id: "t", revision: 3, acknowledgeWarnings: false }, x.paseo);
+  const result = await x.service.run({ id: "t", revision: 3, acknowledgedWarnings: [] }, x.paseo);
   expect(result.archivedSessions).toBe(1);
   expect((await x.store.read()).tasks[0].archivedAt).toBeTruthy();
 });
@@ -161,7 +161,7 @@ test("real git: uncommitted and local-only commits are detected", async () => {
 test("a directory workspace the plugin created for the card is archived; a linked one is kept", async () => {
   const owned = await setup({ kind: "directory", ownsWorkspace: true });
   expect(await owned.service.check("t", owned.paseo)).toMatchObject({ archiveWorkspace: true });
-  await owned.service.run({ id: "t", revision: 3, acknowledgeWarnings: false }, owned.paseo);
+  await owned.service.run({ id: "t", revision: 3, acknowledgedWarnings: [] }, owned.paseo);
   expect(owned.workspaceArchive).toHaveBeenCalledWith("w");
   // Older cards have no flag: the workspace titled after the card was created for it.
   const legacy = await setup({ kind: "directory", workspaceTitle: "Card" });
@@ -227,7 +227,7 @@ test("auto wrap-up also covers Cancelled", async () => {
 
 test("the prompt's wrap-up (keepCard) archives resources and leaves the card on the board", async () => {
   const x = await setup({ kind: "directory", ownsWorkspace: true });
-  const result = await x.service.run({ id: "t", revision: 3, acknowledgeWarnings: false, keepCard: true }, x.paseo);
+  const result = await x.service.run({ id: "t", revision: 3, acknowledgedWarnings: [], keepCard: true }, x.paseo);
   expect(result.archivedWorkspace).toBe(true);
   const board = await x.store.read();
   expect(board.tasks[0]).toMatchObject({ archivedAt: null, revision: 3 });
@@ -239,12 +239,73 @@ test("delete preflight allows any lane but still blocks on running sessions", as
   const x = await setup({ status: "development" });
   expect((await x.service.check("t", x.paseo)).blockers).toContain("Only Done or Cancelled cards can be wrapped up.");
   expect(await x.service.check("t", x.paseo, "delete")).toMatchObject({ archiveWorkspace: true, blockers: [] });
-  await x.service.run({ id: "t", revision: 3, acknowledgeWarnings: false, keepCard: true, purpose: "delete" }, x.paseo);
+  await x.service.run({ id: "t", revision: 3, acknowledgedWarnings: [], keepCard: true, purpose: "delete" }, x.paseo);
   expect(x.workspaceArchive).toHaveBeenCalledTimes(1);
   expect((await x.store.read()).tasks[0]).toMatchObject({ archivedAt: null, revision: 3 });
   const busy = await setup({ status: "development", agents: [{ id: "a1", status: "running" }] });
   await expect(
-    busy.service.run({ id: "t", revision: 3, acknowledgeWarnings: true, keepCard: true, purpose: "delete" }, busy.paseo),
+    busy.service.run({ id: "t", revision: 3, acknowledgedWarnings: [], keepCard: true, purpose: "delete" }, busy.paseo),
   ).rejects.toThrow("Cannot archive");
   expect(busy.workspaceArchive).not.toHaveBeenCalled();
+});
+
+/** Paseo 0.22: an archive that would lose something is refused with `warnings` until it is sent again with `force`. */
+const refuse = (...codes: string[]) => ({
+  requestId: "r", workspaceId: "w", archivedAt: null, error: "Archive blocked by warnings",
+  warnings: codes.map((code) => ({ code, message: `${code} message` })),
+});
+const dirty = async (_cwd: string, args: string[]) => (args[0] === "rev-parse" ? "feature/x\n" : args[0] === "status" ? " M a.ts\n" : "0\n");
+
+test("confirmed uncommitted changes archive with force after Paseo refuses (Paseo 0.22)", async () => {
+  const x = await setup({ git: dirty });
+  x.workspaceArchive.mockResolvedValueOnce(refuse("worktree.uncommitted_changes") as never);
+  const result = await x.service.run({ id: "t", revision: 3, acknowledgedWarnings: (await x.service.check("t", x.paseo)).warnings }, x.paseo);
+  expect(result.archivedWorkspace).toBe(true);
+  // The first call carries no options: before 0.22 the second argument is a request id.
+  expect(x.workspaceArchive.mock.calls).toEqual([["w"], ["w", { force: true }]]);
+});
+
+test("a Paseo warning the user has not confirmed is never forced; it is reported and nothing is archived", async () => {
+  for (const codes of [["agents.running"], ["worktree.uncommitted_changes", "plugin.check"]]) {
+    const x = await setup({ git: dirty });
+    x.workspaceArchive.mockResolvedValue(refuse(...codes) as never);
+    await expect(x.service.run({ id: "t", revision: 3, acknowledgedWarnings: (await x.service.check("t", x.paseo)).warnings }, x.paseo)).rejects.toThrow(`${codes.at(-1)} message`);
+    expect(x.workspaceArchive).toHaveBeenCalledTimes(1);
+    expect((await x.store.read()).tasks[0].archivedAt).toBeNull();
+  }
+  // Changes made after the check showed a clean worktree were not confirmed either.
+  const late = await setup({});
+  late.workspaceArchive.mockResolvedValue(refuse("worktree.uncommitted_changes") as never);
+  await expect(late.service.run({ id: "t", revision: 3, acknowledgedWarnings: [] }, late.paseo)).rejects.toThrow("worktree.uncommitted_changes message");
+  expect(late.workspaceArchive).toHaveBeenCalledTimes(1);
+});
+
+test("auto wrap-up never forces a refused archive and records Paseo's reason", async () => {
+  const x = await setup({});
+  x.workspaceArchive.mockResolvedValue(refuse("worktree.uncommitted_changes") as never);
+  await x.service.autoArchive("t", x.paseo);
+  expect(x.workspaceArchive).toHaveBeenCalledTimes(1);
+  expect((await x.store.read()).events.at(-1)).toMatchObject({ action: "workspace_auto_archive_skipped", note: expect.stringContaining("worktree.uncommitted_changes message") });
+});
+
+test("an idle heartbeat does not block wrap-up; work that runs beside it does", async () => {
+  const idle = await setup({ agents: [{ id: "a1", status: "idle", backgroundWork: { count: 1, runningCount: 0 } }] });
+  expect((await idle.service.check("t", idle.paseo)).blockers).toEqual([]);
+  const busy = await setup({ agents: [{ id: "a1", status: "idle", backgroundWork: { count: 2, runningCount: 1 } }] });
+  expect((await busy.service.check("t", busy.paseo)).blockers).toHaveLength(1);
+});
+
+test("a warning that appeared after the user confirmed must be confirmed again, before anything is archived", async () => {
+  let uncommitted = "";
+  const x = await setup({ git: async (_cwd, args) => (args[0] === "rev-parse" ? "feature/x\n" : args[0] === "status" ? uncommitted : "2\n") });
+  const seen = (await x.service.check("t", x.paseo)).warnings;
+  expect(seen).toEqual([expect.stringContaining("2 commits exist only on feature/x")]);
+  for (const now of [" M a.ts\n", " M a.ts\n M b.ts\n"]) {
+    uncommitted = now;
+    for (const purpose of ["wrapup", "delete"] as const)
+      await expect(x.service.run({ id: "t", revision: 3, acknowledgedWarnings: seen, purpose }, x.paseo)).rejects.toThrow(/Confirm the warnings first: \d uncommitted/);
+    // Confirming one change does not cover two.
+    seen.push((await x.service.check("t", x.paseo)).warnings[0]!);
+  }
+  expect(x.workspaceArchive).not.toHaveBeenCalled();
 });

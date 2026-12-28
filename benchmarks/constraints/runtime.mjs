@@ -7,11 +7,11 @@ import { DaemonClient } from '@getpaseo/client/internal/daemon-client';
 import { createPaseoApi } from '@getpaseo/client';
 import { hash,publicReceipt,publicArtifact,publicPad,publicTask,parseFlow,normalizeTimeline,providerCalls,mergeCalls,providerFailure,publicEvent,flowIntegrity } from './facts.mjs';
 import { command,json,gitSnapshot,deletableRef,inside,ownedDirectory,remotePrOwned } from './io.mjs';
+import { localDaemonOptions } from '../../scripts/local-daemon-options.mjs';
 import {captureScope,assessScope} from './scope.mjs';
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 export async function connect(home=path.join(homedir(),'.paseo')) {
-  const {listen}=await json(path.join(home,'paseo.pid'));const token=(await readFile(path.join(home,'local-credential'),'utf8')).trim();
-  const client=new DaemonClient({url:`ws://${listen.replace(/^tcp:\/\//,'')}/ws`,clientId:`constraints-${randomUUID()}`,clientType:'cli',localCredential:()=>token,connectTimeoutMs:5000,reconnect:{enabled:false}});
+  const client=new DaemonClient({...localDaemonOptions(home),clientId:`constraints-${randomUUID()}`,clientType:'cli',connectTimeoutMs:5000,reconnect:{enabled:false}});
   const api=createPaseoApi(client);try{await client.connect();}catch(e){await api.dispose();await client.close();throw e;}
   return {api,client,home,data:path.join(home,'plugin-data','flowly'),rpc:(method,input)=>client.invokePluginRpc('flowly',method,input),close:async()=>{await api.dispose();await client.close();}};
 }
@@ -135,7 +135,7 @@ export async function cleanup(x,c,state,persist) {
         const decision=assessScope(scope,o.filename,observed);o.scopeCleanup={scope,decision};await persist();
         if(decision.verdict!=='PASS')throw Error('Scope '+decision.verdict+': '+decision.reason+'; preserving fixture');
         o.branchExpected??=observed;await persist();
-        await x.rpc('tasks.delete',{id:o.cardId,revision:task.revision,archive:true,acknowledgeWarnings:true});
+        await x.rpc('tasks.delete',{id:o.cardId,revision:task.revision,archive:true,acknowledgedWarnings:pre.warnings});
       }
       if(o.branch) {
         let current;try{current=await command('git',['rev-parse','--verify',`refs/heads/${o.branch}`],c.repoPath);}catch{}

@@ -5,7 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocketServer } from "ws";
 import { outsideError } from "./error-report";
-import { daemonTarget, LocalDaemonUnavailable, openLocalDaemon, readListen } from "./local-daemon";
+import { daemonTarget, LocalDaemonUnavailable, openLocalDaemon, readPidLock } from "./local-daemon";
 
 const dirs: string[] = [];
 const servers: Server[] = [];
@@ -58,6 +58,30 @@ test("a daemon on a Unix socket is reached through that socket with the local cr
   expect(await opened).toBeInstanceOf(Error);
 });
 
+test("a daemon with an owner endpoint (Paseo 0.21.4+) is reached through it, without a credential", async () => {
+  const home = await mkdtemp(join(tmpdir(), "flowly-ld-"));
+  dirs.push(home);
+  const ownerEndpoint = join(home, "owner.sock");
+  // `listen` is the public address; nothing answers there, and there is no local-credential file.
+  await writeFile(join(home, "paseo.pid"), JSON.stringify({ pid: 1, listen: "127.0.0.1:1", ownerEndpoint }));
+  const server = createServer();
+  servers.push(server);
+  const hello = new Promise<string>((resolve) =>
+    new WebSocketServer({ server, path: "/ws" }).on("connection", (socket) =>
+      socket.once("message", (data) => {
+        resolve(String(data));
+        socket.close();
+      }),
+    ),
+  );
+  await new Promise<void>((r) => server.listen(ownerEndpoint, r));
+  const opened = openLocalDaemon(home, "flowly-test", [], "").catch((e: unknown) => e);
+  const first = await Promise.race([hello, opened]);
+  expect(first).toContain("flowly-test");
+  expect(first).not.toContain("localCredential");
+  expect(await opened).toBeInstanceOf(Error);
+});
+
 async function paseoHome(pid?: string) {
   const home = await mkdtemp(join(tmpdir(), "flowly-ld-"));
   dirs.push(home);
@@ -67,17 +91,17 @@ async function paseoHome(pid?: string) {
 
 test("paseo.pid read while Paseo rewrites it in place is retried until it is complete", async () => {
   const home = await paseoHome("");
-  const read = readListen(home, 200);
+  const read = readPidLock(home, 200);
   // Written after the first read saw it empty, well before the retries run out.
   await new Promise((r) => setTimeout(r, 25));
   await writeFile(join(home, "paseo.pid"), '{"pid":1,"listen":"127.0.0.1:6767"}');
-  expect(await read).toBe("127.0.0.1:6767");
+  expect((await read).listen).toBe("127.0.0.1:6767");
 });
 
 test("a paseo.pid that is missing, or still empty or half written after the retries, means no daemon to reach", async () => {
-  await expect(readListen(await paseoHome(), 1)).rejects.toBeInstanceOf(LocalDaemonUnavailable);
+  await expect(readPidLock(await paseoHome(), 1)).rejects.toBeInstanceOf(LocalDaemonUnavailable);
   for (const pid of ["", '{"pid":1,"lis', "null"])
-    await expect(readListen(await paseoHome(pid), 1)).rejects.toBeInstanceOf(LocalDaemonUnavailable);
+    await expect(readPidLock(await paseoHome(pid), 1)).rejects.toBeInstanceOf(LocalDaemonUnavailable);
 });
 
 test("a refused connection to the daemon is unavailable, not a Flowly failure", async () => {

@@ -17,3 +17,8 @@ test("a host without background work, or a failed read, gives nothing and never 
   expect(await deliveringBackgroundWork(host({ list: async () => Promise.reject(new Error("Update the host")) }), "a")).toBeUndefined();
   expect(await deliveringBackgroundWork({} as PaseoApi, "a")).toBeUndefined();
 });
+
+test("an idle heartbeat is not a running task", async () => {
+  const beat = { id: "2", kind: "heartbeat", description: "check CI", startedAt: "2026-11-11T00:00:00Z" };
+  expect(await deliveringBackgroundWork(host({ list: async () => [beat] }), "a")).toEqual([]);
+});

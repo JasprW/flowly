@@ -8,6 +8,7 @@ import type { Task } from "../shared/model";
 import * as rpc from "../shared/rpc";
 import { Actions, Button, Label, Notice, Theme, font, message, space, useTheme } from "./ui";
 import { t, tn } from "../shared/i18n";
+import { currentCheck } from "./wrapup-check";
 
 export function CheckRow({ tone, text }: { tone: "ok" | "warn" | "block"; text: string }) {
   const { colors } = useTheme();
@@ -57,7 +58,7 @@ export function WrapupModal({
     gcTime: 0,
     staleTime: 0,
   });
-  const data = check.data;
+  const data = currentCheck(check);
   const blocked = !data || data.blockers.length > 0;
   const warned = !!data?.warnings.length;
   // Nothing of this card is left to archive: don't ask.
@@ -73,7 +74,7 @@ export function WrapupModal({
       const result = await runWrapup({
         id: task.id,
         revision: data.revision,
-        acknowledgeWarnings: warned,
+        acknowledgedWarnings: data.warnings,
         ...(prompt ? { keepCard: true } : {}),
       });
       onDone(

@@ -694,7 +694,7 @@ export const taskDeletion = z.strictObject({
   /** First archive its sessions, and its workspace when the card owns it or it is a worktree. */
   archive: z.boolean().default(false),
   /** Required with `archive` when the preflight reported warnings. */
-  acknowledgeWarnings: z.boolean().default(false),
+  acknowledgedWarnings: z.array(z.string()).default([]),
 });
 export type TaskDeletion = z.infer<typeof taskDeletion>;
 export const projectEdit = z.strictObject({

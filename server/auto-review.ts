@@ -67,6 +67,7 @@ import type { AnsweredQuestions, SessionQuestions } from "./async-questions";
 import { logFailure } from "./error-report";
 import { resolveWorktree, worktreeBase } from "./review-worktree";
 import { ReviewSnapshots } from "./review-snapshots";
+import type { TimelineRetirement } from "../shared/session-tail";
 
 /** The waiting marker of a person's Rerun (§3.5) carries this id prefix instead of a delivery event id. */
 const rerunWaitPrefix = "rerun:";
@@ -481,11 +482,14 @@ export async function readConversation(
   for (const id of ids) {
     const handle = paseo.agents.ref(id);
     const res = await handle.timeline.refetch({ direction: "tail", limit: conversationLimits.perSession, projection: "projected" }).catch(() => null);
-    const entries = ((res?.entries || []) as { timestamp?: string; item?: TurnItem }[]).filter((e) => e.item);
+    const entries = ((res?.entries || []) as TimelineEntry[]).filter((e) => e.item);
     const asked = questions(id);
     // Pairing a Codex answers message needs every question call of the session; read back to its start only then.
-    const before = res && res.hasOlder !== false && entries.some((e) => answersText(e.item!, asked.answered) !== null) ? await olderEntries(handle, res) : res ? [] : null;
-    const calls = before ? answeredCalls([...before, ...entries], asked, before.length, (res as TimelinePage | null)?.epoch) : new Map<number, AnsweredQuestions>();
+    const before = res && res.hasOlder !== false && entries.some((e) => answersText(e.item!, asked.answered) !== null) ? await olderEntries(handle, res) : res ? { entries: [], retirements: [] } : null;
+    const page = res as TimelinePage | null;
+    const calls = before
+      ? answeredCalls([...before.entries, ...entries], asked, before.entries.length, page?.epoch, [...before.retirements, ...(page?.retirements ?? [])])
+      : new Map<number, AnsweredQuestions>();
     for (const [index, entry] of entries.entries()) {
       const at = entry.timestamp || "";
       const item = entry.item!;
@@ -511,8 +515,8 @@ export const pairingHistoryLimit = 2000;
  */
 export const answerMessageWindowMs = 60_000;
 
-type TimelineEntry = { timestamp?: string; item?: TurnItem };
-type TimelinePage = { entries: unknown[]; hasOlder: boolean; startCursor: { epoch: string; seq: number } | null; epoch: string; reset?: boolean; staleCursor?: boolean; error?: string | null };
+type TimelineEntry = { timestamp?: string; seqStart?: number; item?: TurnItem };
+type TimelinePage = { entries: unknown[]; retirements?: TimelineRetirement[]; hasOlder: boolean; startCursor: { epoch: string; seq: number } | null; epoch: string; reset?: boolean; staleCursor?: boolean; error?: string | null };
 
 /** A Codex answers message that some answered call of the session built, character for character; null otherwise. */
 function answersText(item: TurnItem, answered: readonly AnsweredQuestions[]): string | null {
@@ -524,16 +528,25 @@ function answersText(item: TurnItem, answered: readonly AnsweredQuestions[]): st
 /**
  * Whether a message at this timeline time, read in this timeline epoch, is certainly the one Paseo sent for this answered
  * call: within the window of the answer (§4.2 ⑤), and the epoch read when the call was asked, before the message, is
- * still the timeline's, so no rewind came since (§4.2 ⑥). An unreadable time is not.
+ * still the timeline's, so before Paseo 0.18 no rewind came since (§4.2 ⑥; newer hosts: `rewoundSince`). An unreadable time is not.
  */
 function sentFor(call: AnsweredQuestions, timestamp: string | undefined, epoch: string | undefined): boolean {
   const at = timestamp ? Date.parse(timestamp) : NaN;
   return Number.isFinite(at) && Math.abs(at - call.answeredAt) <= answerMessageWindowMs && !!epoch && call.asked?.epoch === epoch && call.asked.at < at;
 }
 
-/** The session's entries before `first`, back to its start; null when the start is out of reach or the timeline changed. */
-async function olderEntries(handle: { timeline: { refetch: (options: never) => Promise<unknown> } }, first: TimelinePage): Promise<TimelineEntry[] | null> {
+/**
+ * Whether the session was rewound after this entry. Paseo 0.18+ keeps the epoch on a rewind and lists it in the pages as
+ * a retirement with its own place in the sequence. An entry without a place cannot be told, so any rewind counts.
+ */
+function rewoundSince(entry: TimelineEntry, retirements: readonly TimelineRetirement[]): boolean {
+  return retirements.some((r) => entry.seqStart === undefined || r.seq > entry.seqStart);
+}
+
+/** The session's entries and rewinds before `first`, back to its start; null when the start is out of reach or the timeline changed. */
+async function olderEntries(handle: { timeline: { refetch: (options: never) => Promise<unknown> } }, first: TimelinePage): Promise<{ entries: TimelineEntry[]; retirements: TimelineRetirement[] } | null> {
   let out: TimelineEntry[] = [];
+  const retirements: TimelineRetirement[] = [];
   let last = first;
   // Every entry read counts toward the limit, with or without an item; reaching the start at exactly the limit is fine.
   let read = 0;
@@ -545,9 +558,10 @@ async function olderEntries(handle: { timeline: { refetch: (options: never) => P
     if (!next || next.error || next.reset || next.staleCursor || next.epoch !== first.epoch || !next.entries.length || next.entries.length > room) return null;
     read += next.entries.length;
     out = [...(next.entries as TimelineEntry[]).filter((e) => e.item), ...out];
+    retirements.push(...(next.retirements ?? []));
     last = next;
   }
-  return out;
+  return { entries: out, retirements };
 }
 
 /**
@@ -566,12 +580,13 @@ async function olderEntries(handle: { timeline: { refetch: (options: never) => P
  * - each message is in the timeline within a minute of its call's answer: Paseo sends it when the user submits the
  *   answer;
  * - the timeline has not been rewound since the call was answered: the epoch the hook read when the call was asked is
- *   the one this read has (an epoch never comes back), and that read finished before the message. A rewind may have
+ *   the one this read has (an epoch never comes back), and that read finished before the message; and, on Paseo 0.18+
+ *   where a rewind keeps the epoch, no retirement comes after the call (`rewoundSince`). A rewind may have
  *   removed the real message, and the same text typed by hand afterwards, however soon, cannot be told from it.
  * Anything else (a rewind that removed an answer but kept its question, the same text typed again after a rewind, a
  * timeline whose start is out of reach) leaves every message of that text whole.
  */
-function answeredCalls(entries: readonly TimelineEntry[], questions: SessionQuestions, offset: number, epoch: string | undefined): Map<number, AnsweredQuestions> {
+function answeredCalls(entries: readonly TimelineEntry[], questions: SessionQuestions, offset: number, epoch: string | undefined, retirements: readonly TimelineRetirement[]): Map<number, AnsweredQuestions> {
   const out = new Map<number, AnsweredQuestions>();
   const askedAt = new Map<string, number>();
   const byText = new Map<string, number[]>();
@@ -587,6 +602,7 @@ function answeredCalls(entries: readonly TimelineEntry[], questions: SessionQues
     const last = at[at.length - 1]!;
     if ([...askedAt].some(([callId, i]) => i < last && !questions.known(callId))) continue;
     if (kept.some((a, n) => askedAt.get(a.callId)! > at[n]!)) continue;
+    if (kept.some((a) => rewoundSince(entries[askedAt.get(a.callId)!]!, retirements))) continue;
     if (kept.some((a, n) => !sentFor(a, entries[at[n]!]!.timestamp, epoch))) continue;
     at.forEach((index, n) => {
       if (index >= offset) out.set(index - offset, kept[n]!);

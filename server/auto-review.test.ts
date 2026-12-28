@@ -1622,8 +1622,8 @@ test("a Codex answers message whose owner is not certain (a call from before a p
   const B: [string, string[], string[]] = ["B", ["Which label?"], ["Rerun\n\nWhere?\nDrawer only"]];
   type Line = string | { asked: string };
   // `pages`: the timeline from its start, one page per element; the review reads the last one first and pages back.
-  const read = async (q: AsyncQuestionTitles, pages: Line[][], options: { epochChange?: boolean } = {}) => {
-    const all = codexTimeline(pages.flat());
+  const read = async (q: AsyncQuestionTitles, pages: Line[][], options: { epochChange?: boolean; retired?: number } = {}) => {
+    const all = codexTimeline(pages.flat()).map((entry, i) => ({ ...entry, seqStart: i + 1 }));
     const ranges: [number, number][] = [];
     let from = 0;
     for (const page of pages) {
@@ -1635,6 +1635,9 @@ test("a Codex answers message whose owner is not certain (a call from before a p
       hasOlder: n > 0,
       startCursor: n > 0 ? { epoch: "e1", seq: n } : null,
       entries: all.slice(ranges[n]![0], ranges[n]![1]),
+      ...(options.retired !== undefined && options.retired > ranges[n]![0] && options.retired <= ranges[n]![1] + 0.5
+        ? { retirements: [{ seq: options.retired, retireFromSeq: options.retired }] }
+        : {}),
     });
     const calls: unknown[] = [];
     const paseo = {
@@ -1679,6 +1682,11 @@ test("a Codex answers message whose owner is not certain (a call from before a p
   expect((await read(onlyB, [[{ asked: "A" }, same], [{ asked: "B" }, "Thanks", same]])).said).toEqual(["Thanks", same]);
   // The timeline changed while paging back: nothing is paired.
   expect((await read(both, [[{ asked: "A" }, { asked: "B" }], [same, same]], { epochChange: true })).said).toEqual([same, same]);
+  // Paseo 0.18+ keeps the epoch on a rewind and lists it as a retirement: one after the question counts as a rewind,
+  // on whichever page it is; one before the question was asked does not matter.
+  expect((await read(questions(A), [[{ asked: "A" }, same]], { retired: 1.5 })).said).toEqual([same]);
+  expect((await read(questions(A), [[{ asked: "A" }, "Thanks"], [same]], { retired: 2 })).said).toEqual([same]);
+  expect((await read(questions(A), [["Hi", { asked: "A" }, same]], { retired: 1.5 })).said).toEqual(["Hi", ...a]);
   // No answers message to pair: the review does not page back.
   expect((await read(both, [[{ asked: "A" }], ["Thanks"]])).reads).toBe(1);
   // Paging back reads at most `pairingHistoryLimit` entries before the tail page, entries without an item included, and

@@ -10,6 +10,7 @@ import { wrapupSettings, wrapupSettingsValues } from "../shared/settings";
 import { Modal } from "./modal";
 import { Actions, Button, Choices, Label, Notice, Theme, font, message, space } from "./ui";
 import { CheckRow } from "./wrapup";
+import { currentCheck } from "./wrapup-check";
 import { t, tn } from "../shared/i18n";
 
 export type DeleteResult = z.infer<typeof rpc.deleteTask.output>;
@@ -40,7 +41,7 @@ export function DeleteTaskDialog({
     queryFn: () => checkDelete({ id: task.id }),
     staleTime: 0,
   });
-  const data = check.data;
+  const data = currentCheck(check);
   // Nothing left to archive: the workspace is gone (e.g. an old wrap-up removed it) and no session is live.
   const nothing = !!data && !data.workspace;
   const archivable = !!data && !nothing && !data.blockers.length;
@@ -62,11 +63,13 @@ export function DeleteTaskDialog({
           id: task.id,
           revision: task.revision,
           archive,
-          acknowledgeWarnings: archive && !!data?.warnings.length,
+          acknowledgedWarnings: archive ? data!.warnings : [],
         }),
       );
     } catch (e) {
       setError(message(e));
+      // A new warning must be on screen before it can be confirmed.
+      void check.refetch();
       setPending(false);
     }
   }
@@ -131,7 +134,7 @@ export function DeleteTaskDialog({
               <Button
                 danger
                 icon="Trash2"
-                disabled={pending || check.isPending}
+                disabled={pending || check.isFetching}
                 onPress={() => void confirm()}
               >
                 {pending ? t("Deleting…") : archive ? t("Archive and delete") : t("Delete permanently")}

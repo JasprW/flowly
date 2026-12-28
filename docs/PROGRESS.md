@@ -6,6 +6,21 @@
 
 # Implementation progress
 
+## Local daemon connection on Paseo 0.21.4+ (card "卡片状态排查") — 2026-12-28
+
+- Report: a card moved from Done back to In review showed `Workspace is unavailable.` Its activity had `workspace_restore_skipped: The Paseo local credential is unavailable`. Paseo 0.21.4+ no longer writes `local-credential`; local clients use the owner socket (`ownerEndpoint` in `paseo.pid`). Every local connection had failed on this machine since the 2026-12-24 upgrade: workspace restore, clearing native unread state, and the other callers of `openLocalDaemon`.
+- Fix: `server/local-daemon.ts` connects to `ownerEndpoint` without a credential and keeps `listen` + `local-credential` for older versions. Contract: [WORKSPACE-RESTORE-SPEC](WORKSPACE-RESTORE-SPEC.md) "Temporary transport".
+- Regression test failed before the fix and passes after; typecheck and the full suite pass (1677 passed, 6 skipped). No tour, tip or telemetry change (bug fix).
+
+## Compatibility audit against Paseo 0.22.4 (card "卡片状态排查") — 2026-12-28
+
+- Fixed: wrap-up and delete-with-archive could never archive a worktree with confirmed uncommitted changes (0.22 refuses without `force`); *Also remove from Paseo* deleted Paseo-made worktree folders or was refused (0.22 CLI); idle heartbeats blocked wrap-up and showed as background tasks; rewinds that keep the epoch left withdrawn messages in the transcript and passed the Codex answer check. Contracts: [MULTITASK-SPEC](MULTITASK-SPEC.md) D, [PROJECT-REMOVE-SPEC](PROJECT-REMOVE-SPEC.md), [SESSION-PANE-SPEC](SESSION-PANE-SPEC.md) §1.3, [AUTO-REVIEW-SPEC](AUTO-REVIEW-SPEC.md) §4.2 ⑥.
+- Read against the 0.22.4 source, no change needed: workspace restore and session unarchive (`refreshAgent`), attention clearing, session delete, session hooks and MCP injection, CLI commands still used, the composer API, and the host internals behind the phone swipe, Android Back and keyboard handling.
+- Checks: regression tests failed before and pass after; typecheck and the full suite pass (1687 passed, 6 skipped). On Paseo 0.22.4 a throwaway project ran check, refused archive, wrap-up, restore and native removal with both worktree folders kept. A second one with a finished Haiku session: wrap-up archived it and the restore brought it back (Paseo 0.22 unarchives sessions with the workspace, so the activity note counts 0 restored). UNRUN: the dialogs, transcript and phone in the app, and Paseo 0.15/0.16 hosts.
+- Auto review round 1: confirming one warning also allowed discarding changes that appeared later. Wrap-up and delete now send the warnings the user saw (`acknowledgedWarnings`), and any other warning stops the run.
+- Auto review round 2: a failed preflight refresh no longer leaves the cached warnings usable (`client/wrapup-check.ts`); the constraint benchmark and the reusable scripts in `docs/verification/fixtures/` send `acknowledgedWarnings`. Dated verification scripts stay as run. Round 3 passed; its two minor notes are fixed too: a preflight refresh paused offline, and the benchmark and restore script still reading `local-credential` (`scripts/local-daemon-options.mjs`). `docs/verification/fixtures/workspace-restore/e2e.mjs` then passed against the installed plugin on 0.22.4: auto wrap-up, reopening, and the workspace and session back, for a worktree and a directory card.
+- The SDK stays pinned at 0.16.0: 0.22.4 needs three type fixes, the `legacyLocalCredential` rename and a dependency install in the shared tree. No tour, tip or telemetry change (bug fixes).
+
 ## Renaming a project also renames the Paseo project (card "修改project name同步修改paseo workspace名") — 2026-12-28
 
 - User decision: sync automatically, no switch; replaces "Renaming the board does not rename the native project". Contract: [PHASE-01-SPEC](PHASE-01-SPEC.md) §3.

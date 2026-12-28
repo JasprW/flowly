@@ -88,7 +88,7 @@ try {
   try {
     if (card) {
       const t = (await rpc('board.read', {})).tasks.find((x) => x.id === card.id);
-      if (t) log('cleanup-delete', await rpc('tasks.delete', { id: card.id, revision: t.revision, archive: true, acknowledgeWarnings: true }));
+      if (t) log('cleanup-delete', await rpc('tasks.delete', { id: card.id, revision: t.revision, archive: true, acknowledgedWarnings: (await rpc('tasks.delete-check', { id: card.id })).warnings }));
       const board = await rpc('board.read', {});
       const s = agentId ? await snap(agentId) : null;
       log('cleanup-verify', { cardOnBoard: board.tasks.some((x) => x.id === card.id), sessionArchived: !!s?.archivedAt });

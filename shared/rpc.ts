@@ -551,7 +551,8 @@ export const wrapup = defineRpc({
   input: z.strictObject({
     id: z.string().min(1),
     revision: z.number().int().positive(),
-    acknowledgeWarnings: z.boolean(),
+    /** The preflight warnings the user saw and confirmed, word for word; any other one stops the run. */
+    acknowledgedWarnings: z.array(z.string()),
     /** Archive the sessions/workspace but leave the card on the board (the prompt after a move to Done/Cancelled). */
     keepCard: z.boolean().optional(),
   }),

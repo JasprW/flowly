@@ -4,6 +4,7 @@ import type { BoardEvent, Task } from "../shared/model";
 import { msg, t, tn } from "../shared/i18n";
 import { asksQuestion } from "../shared/permission-question";
 import { nextMovesAction } from "../shared/next-moves";
+import { runningBackgroundWork } from "../shared/background-work";
 
 export function sessionState(
   agent: Pick<
@@ -14,7 +15,7 @@ export function sessionState(
     | "pendingPermissions"
     | "attentionReason"
     | "lastUserMessageAt"
-  > & { backgroundWork?: { count: number } | null },
+  > & { backgroundWork?: { count: number; runningCount?: number } | null },
   events: readonly BoardEvent[] = [],
 ) {
   if (agent.archivedAt)
@@ -35,7 +36,7 @@ export function sessionState(
   if (agent.status === "closed")
     return { label: msg("Closed"), icon: "CircleStop", active: false };
   // Paseo 0.16: the turn is over but background tasks it started are still running (PASEO-0.16-SPEC §3.2).
-  if (agent.backgroundWork?.count)
+  if (runningBackgroundWork(agent.backgroundWork))
     return { label: msg("Background tasks running"), icon: "Loader", active: false };
   if (agent.attentionReason === "finished")
     return { label: msg("Finished turn"), icon: "CircleCheck", active: false };

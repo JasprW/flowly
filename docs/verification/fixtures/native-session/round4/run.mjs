@@ -178,7 +178,7 @@ async function cleanup() {
     const ownedIds=[ev.f1.agentId,ev.f1.managedAgentId,...(ev.f1.extraSessionIds??[])].filter(Boolean);
     for(const id of ownedIds){const state=await snap(id);if(state&&!state.archivedAt&&(state.status==='running'||state.status==='initializing')){execFileSync('paseo',['agent','stop',id],{encoding:'utf8'});const deadline=Date.now()+20000;let stopped=await snap(id);while(stopped&&!stopped.archivedAt&&(stopped.status==='running'||stopped.status==='initializing')&&Date.now()<deadline){await sleep(300);stopped=await snap(id);}await log('cleanup-stop-running-f1-session',{agentId:id,statusAfterStop:stopped?.status,archivedAt:stopped?.archivedAt??null});}}
     const board = await rpc('board.read', {}); const task = board.tasks.find((x) => x.id === ev.f1.cardId);
-    if (task) await log('cleanup-f1-delete', await rpc('tasks.delete', { id: task.id, revision: task.revision, archive: true, acknowledgeWarnings: true }));
+    if (task) await log('cleanup-f1-delete', await rpc('tasks.delete', { id: task.id, revision: task.revision, archive: true, acknowledgedWarnings: (await rpc('tasks.delete-check', { id: task.id })).warnings }));
   }
   if (ev.f2?.projectId) {
     const workspaceDescriptors = [];

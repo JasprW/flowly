@@ -145,6 +145,8 @@ test("before and after read one page next to the cursor; a stale cursor asks for
   const newer = await x.service.tail({ taskId: "t", agentId: "a", limit: 100, mode: "after", cursor: { epoch: "e1", seq: 295 } }, x.paseo);
   expect(newer.entries.map((e) => e.seqStart)).toEqual([296, 297, 298, 299, 300]);
   await expect(x.service.tail({ taskId: "t", agentId: "a", limit: 5, mode: "after" }, x.paseo)).rejects.toThrow(/cursor is required/);
+  const rewound = await pagingSetup((async () => ({ agent: { id: "a", workspaceId: "w" }, epoch: "e1", entries: [], retirements: [{ seq: 9, retireFromSeq: 4 }] })) as never);
+  await expect(rewound.service.tail({ taskId: "t", agentId: "a", limit: 5, mode: "after", cursor: { epoch: "e1", seq: 3 } }, rewound.paseo)).resolves.toMatchObject({ retirements: [{ seq: 9, retireFromSeq: 4 }] });
   const stale = await pagingSetup((async () => ({ agent: { id: "a", workspaceId: "w" }, epoch: "e2", entries: [], staleCursor: true })) as never);
   await expect(stale.service.tail({ taskId: "t", agentId: "a", limit: 5, mode: "after", cursor: { epoch: "e1", seq: 3 } }, stale.paseo)).resolves.toEqual({ entries: [], epoch: "e2", reset: true });
 });
