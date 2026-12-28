@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import type { PaseoApi } from "@getpaseo/client";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFile } from "node:child_process";
@@ -307,5 +307,20 @@ test("a warning that appeared after the user confirmed must be confirmed again, 
     // Confirming one change does not cover two.
     seen.push((await x.service.check("t", x.paseo)).warnings[0]!);
   }
+  expect(x.workspaceArchive).not.toHaveBeenCalled();
+});
+
+test("real git: a file added to an untracked folder after the user confirmed must be confirmed again", async () => {
+  const x = await setup({ git: undefined });
+  const service = new WrapupService(x.store);
+  await run("git", ["init", "-q", "-b", "main", x.root]);
+  await run("git", ["-C", x.root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "one"]);
+  await mkdir(join(x.root, "notes"));
+  await writeFile(join(x.root, "notes", "a.txt"), "x");
+  const seen = await service.check("t", x.paseo);
+  await writeFile(join(x.root, "notes", "b.txt"), "x");
+  expect((await service.check("t", x.paseo)).git!.uncommitted).toBe(seen.git!.uncommitted + 1);
+  for (const purpose of ["wrapup", "delete"] as const)
+    await expect(service.run({ id: "t", revision: 3, acknowledgedWarnings: seen.warnings, purpose }, x.paseo)).rejects.toThrow("Confirm the warnings first");
   expect(x.workspaceArchive).not.toHaveBeenCalled();
 });
