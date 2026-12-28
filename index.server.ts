@@ -42,6 +42,7 @@ import { SessionSettingsService } from "./server/session-settings";
 import { applyTurnEnded, applyTurnStarted, recordLifecycle } from "./server/progress-rules";
 import { AutoReviewService, readConversation } from "./server/auto-review";
 import { AsyncQuestionTitles } from "./server/async-questions";
+import { ClaudeQuestions } from "./server/claude-questions";
 import { llmReviewer } from "./server/review-session";
 import { NextMoveRows } from "./server/next-move-rows";
 import { SessionInsightService, SessionInsightStore } from "./server/session-insights";
@@ -558,6 +559,7 @@ export default function contribute(host: PluginServerContext) {
   const workpads = new WorkpadService(store);
   // Automatic review of agent deliveries (AUTO-REVIEW-SPEC); rework goes out through the composer queue.
   const asyncQuestions = new AsyncQuestionTitles();
+  const claudeQuestions = new ClaudeQuestions();
   const reviews = new AutoReviewService(store, {
     workspace: async (task, api) => {
       const workspace = await api.workspaces.ref(task.workspaceId).refresh();
@@ -572,7 +574,7 @@ export default function contribute(host: PluginServerContext) {
       return !!agent && !agent.archivedAt && agent.workspaceId === task.workspaceId;
     },
     send: (message, api) => composer.push(message, api),
-    conversation: (task, api) => readConversation(task, api, (agentId) => asyncQuestions.session(agentId)),
+    conversation: (task, api) => readConversation(task, api, (agentId) => asyncQuestions.session(agentId), (agentId, callId) => claudeQuestions.answers(agentId, callId)),
     guardrails,
     // A temporary session judges the built-in check, guidelines and card items, hard-deleted after like the summarizer.
     llm: llmReviewer({
@@ -786,7 +788,7 @@ export default function contribute(host: PluginServerContext) {
       // The user's own words of this turn, kept for the finished-card review (PROJECT-MEMORY-SPEC §4.0); never blocks the hook.
       void store
         .read()
-        .then((board) => memory.recordTurn(identity, timeline, board))
+        .then((board) => memory.recordTurn(identity, timeline, board, (callId) => claudeQuestions.answers(identity.agentId, callId)))
         .catch((e) => logFailure("Flowly memory clue not recorded:", e));
       // The session's plan for the workpad (WORKPAD-SPEC §2.2); never blocks the hook.
       void workpads.recordTurn(identity, timeline).catch((e) =>
@@ -811,14 +813,17 @@ export default function contribute(host: PluginServerContext) {
       .turnEnded(event.agent, paseo)
       .catch((e) => logFailure("Workflow insights commands not recorded:", e));
   });
-  // The answers of a Codex async question, by the request actually answered (only requests kept above are matched).
+  // The answers of a Codex async or Claude question, by the request actually answered (only requests kept below are matched).
   server.addHook("agent.permission.after", async (event) => {
     asyncQuestions.resolved(event.agent.id, event.requestId, event.resolution);
+    claudeQuestions.resolved(event.agent.id, event.requestId, event.resolution);
   });
   server.addHook("agent.permission.before", async (event, { paseo }) => {
     tools.attach(paseo);
     const identity = await managedTask(event.agent);
     if (!identity) return;
+    // A Claude question's pairs, in memory only, for the auto review and project memory (AUTO-REVIEW-SPEC §4.2).
+    claudeQuestions.remember(event.agent.id, event.request);
     // A Codex async question's titles, in memory only, so the auto review can read its answers (AUTO-REVIEW-SPEC §4.2).
     if (asyncQuestions.remember(event.agent.id, event.request)) {
       // The timeline's epoch as the question is asked: a rewind after it gives the timeline a new one, and the review

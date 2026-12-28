@@ -288,7 +288,10 @@ export function trimClues(clues: MemoryClue[], taskId: string): MemoryClue[] {
 
 /** A turn's timeline item as the `agent.turn_ended` hook passes it; only the fields read here. */
 export type TurnItem = { type?: unknown; text?: unknown; name?: unknown; callId?: unknown; status?: unknown; detail?: unknown; metadata?: unknown };
-export type QuestionAnswer = { id: string; ask: string; text: string };
+/** `unsure`: the text may also hold the agent's later questions, so it is not all the user's words. */
+export type QuestionAnswer = { id: string; ask: string; text: string; unsure?: true };
+/** The answered questions of a Claude tool call as the permission hooks saw them, when they did. */
+export type ExactAnswers = (callId: string) => readonly { ask: string; text: string }[] | undefined;
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown) => (typeof v === "string" ? v : "");
@@ -307,20 +310,21 @@ function quotedPairs(output: string): Map<string, string> {
  * real timelines on 2026-10-22:
  * - Claude `AskUserQuestion`: a completed tool call; questions in `detail.input.questions`, answers in
  *   `detail.output` as `"question"="answer"` pairs (the sentence around them differs by Claude Code version). Paseo 0.22
- *   keeps plain text instead (`claudeAnswers`).
+ *   keeps plain text instead; then the pairs come from `exact`, or from the text (`claudeAnswers`).
  * - Codex `request_user_input` (sync): a completed tool call with `metadata.questions` and `metadata.answers` by question id.
  * - Codex `request_user_input_async`: the turn only asks; the answers come back as a user message starting
  *   with "Answers to your questions:" and one "title\nanswer" block per question, read only when every block is one title line and one answer line. Its own tool call is skipped:
  *   answered and still-open calls render alike.
  * Dismissed or failed questions give nothing.
  */
-export function questionAnswers(items: readonly TurnItem[]): QuestionAnswer[] {
+export function questionAnswers(items: readonly TurnItem[], exact?: ExactAnswers): QuestionAnswer[] {
   const out: QuestionAnswer[] = [];
   items.forEach((item, index) => {
     const callId = str(item.callId) || `item-${index}`;
     if (item.type === "tool_call" && item.name === "AskUserQuestion" && item.status === "completed" && isRecord(item.detail)) {
       if (item.detail.type === "plain_text") {
-        out.push(...claudeAnswers(str(item.detail.label), str(item.detail.text), callId));
+        const pairs = exact?.(callId);
+        out.push(...(pairs ? pairs.map((p, i) => ({ id: `${callId}:${i}`, ask: p.ask, text: p.text })) : claudeAnswers(str(item.detail.label), str(item.detail.text), callId)));
         return;
       }
       const input = isRecord(item.detail.input) ? item.detail.input : {};
@@ -331,7 +335,7 @@ export function questionAnswers(items: readonly TurnItem[]): QuestionAnswer[] {
       (Array.isArray(input.questions) ? input.questions : []).forEach((q, i) => {
         if (!isRecord(q)) return;
         const question = str(q.question).trim();
-        const answer = (pairs.get(question) ?? (str(answers[str(q.question)]) || str(answers[str(q.header)]))).trim();
+        const answer = (pairs.get(question) ?? str(answers[str(q.question)] ?? answers[str(q.header)])).trim();
         if (question && answer) out.push({ id: `${callId}:${i}`, ask: question, text: answer });
       });
     } else if (item.type === "tool_call" && item.name === "request_user_input" && item.status === "completed" && isRecord(item.metadata)) {
@@ -352,12 +356,13 @@ export function questionAnswers(items: readonly TurnItem[]): QuestionAnswer[] {
 
 /**
  * An answered Claude question as Paseo 0.22 keeps it: `label` is the first answered question, `text` one
- * "question\nanswer" block per question. Nothing tells a later question from a paragraph of an answer, so all that
- * follows the first question stays its answer: the user's words are never read as a question.
+ * "question\nanswer" block per question, a blank line between them. Without a blank line after the first question there
+ * is only its answer. With one, nothing tells a later question from a paragraph of the answer: it is all kept, as unsure.
  */
 function claudeAnswers(label: string, text: string, callId: string): QuestionAnswer[] {
   const answer = text.startsWith(`${label}\n`) ? text.slice(label.length + 1).trim() : "";
-  return label.trim() && answer ? [{ id: `${callId}:0`, ask: label.trim(), text: answer }] : [];
+  if (!label.trim() || !answer) return [];
+  return [{ id: `${callId}:0`, ask: label.trim(), text: answer, ...(/\n[ \t]*\n/.test(answer) ? { unsure: true as const } : {}) }];
 }
 
 /**

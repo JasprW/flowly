@@ -21,6 +21,7 @@ import {
   noteUse,
   parseRetroOutput,
   questionAnswers,
+  type ExactAnswers,
   recallMemory,
   retroJsonSchema,
   retroMaterial,
@@ -287,14 +288,17 @@ export class MemoryService {
    * as an answer (to the agent's question), feedback (on a delivery) or a message.
    * `before` is the board as it was when the turn started being recorded.
    */
-  async recordTurn(identity: { taskId: string; agentId: string }, timeline: readonly TurnItem[], board: Board) {
+  async recordTurn(identity: { taskId: string; agentId: string }, timeline: readonly TurnItem[], board: Board, exact?: ExactAnswers) {
     const task = board.tasks.find((t) => t.id === identity.taskId);
     const project = board.projects.find((p) => p.id === task?.projectId);
     if (!task || !project || !memoryOn(project)) return;
     const at = this.iso();
     const clues: MemoryClue[] = [];
     // Answers given through a native question tool (AskUserQuestion, Codex request_user_input).
-    for (const qa of questionAnswers(timeline)) {
+    for (const qa of questionAnswers(timeline, exact)) {
+      // Unsure text may hold the agent's own questions, which are not something the user said; the question is stored too,
+      // and can name the secret its answer gives.
+      if (qa.unsure || containsSecret(`${qa.ask}\n${qa.text}`)) continue;
       const text = answerText(qa.text);
       if (text) clues.push({ id: `${identity.agentId}:${qa.id}`, taskId: task.id, projectId: project.id, at, kind: "answer", ask: qa.ask.slice(0, memoryLimits.clueText), text });
     }

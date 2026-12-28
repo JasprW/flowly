@@ -251,15 +251,25 @@ describe("native question answers (timelines checked 2026-10-22)", () => {
       questionAnswers([{ type: "tool_call", callId: "c", name: "AskUserQuestion", status: "completed", detail: { type: "plain_text", label, text } }]).map((a) => [a.id, a.ask, a.text]);
     // One question whose own text has blank lines, as a real session recorded it.
     expect(read("Add the guard?\n\nRisk: low.", "Add the guard?\n\nRisk: low.\nNo, explain and close")).toEqual([["c:0", "Add the guard?\n\nRisk: low.", "No, explain and close"]]);
-    // A later question looks like a paragraph of the answer, so nothing after the first question is taken for one.
-    expect(read("How long?", "How long?\n7\n\nWhich alphabet?\nbase58")).toEqual([["c:0", "How long?", "7\n\nWhich alphabet?\nbase58"]]);
-    expect(read("How long?", "How long?\nUse 8.\n\nDo not remove the API.\nKeep the CLI too.")).toEqual([["c:0", "How long?", "Use 8.\n\nDo not remove the API.\nKeep the CLI too."]]);
+    expect(read("How long?", "How long?\nUse 8.\nKeep the CLI.")).toEqual([["c:0", "How long?", "Use 8.\nKeep the CLI."]]);
     expect(read("How long?", "Something else")).toEqual([]);
+  });
+  it("reads several Claude answers from the pairs the user gave, and marks the plain text unsure without them", () => {
+    const item = { type: "tool_call", callId: "c", name: "AskUserQuestion", status: "completed", detail: { type: "plain_text", label: "How long?", text: "How long?\n7\n\nWhich alphabet?\nbase58" } };
+    const pairs = [{ ask: "How long?", text: "7" }, { ask: "Which alphabet?", text: "base58" }];
+    expect(questionAnswers([item], (callId) => (callId === "c" ? pairs : undefined))).toEqual([
+      { id: "c:0", ask: "How long?", text: "7" },
+      { id: "c:1", ask: "Which alphabet?", text: "base58" },
+    ]);
+    // After a blank line it may be the agent's next question or more of the answer.
+    expect(questionAnswers([item])).toEqual([{ id: "c:0", ask: "How long?", text: "7\n\nWhich alphabet?\nbase58", unsure: true }]);
   });
   it("tells Claude answers that share a header apart by the full question", () => {
     const questions = [{ question: "Keep the API?", header: "Scope" }, { question: "Keep the CLI?", header: "Scope" }];
     const answers = { Scope: "No", "Keep the API?": "Yes", "Keep the CLI?": "No" };
     expect(questionAnswers([{ type: "tool_call", callId: "c", name: "AskUserQuestion", status: "completed", detail: { input: { questions, answers }, output: "" } }]).map((a) => a.text)).toEqual(["Yes", "No"]);
+    const blank = { ...answers, "Keep the API?": "" };
+    expect(questionAnswers([{ type: "tool_call", callId: "c", name: "AskUserQuestion", status: "completed", detail: { input: { questions, answers: blank }, output: "" } }]).map((a) => a.ask)).toEqual(["Keep the CLI?"]);
   });
   it("reads Codex request_user_input answers from the metadata", () => {
     const codex = {
