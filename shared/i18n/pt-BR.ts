@@ -158,6 +158,7 @@ const catalog: Catalog = {
   "{title} removed from the board with {cards}, but Paseo kept the project: {error}": "{title} foi removido do quadro (com {cards}), mas o Paseo manteve o projeto: {error}",
   "{title} removed from the board, but Paseo kept the project: {error}": "{title} foi removido do quadro, mas o Paseo manteve o projeto: {error}",
   "Project created, but Auto review was not saved: {error}": "Projeto criado, mas a revisão automática não foi salva: {error}",
+  "Project renamed, but Paseo kept the old name: {error}": "Projeto renomeado, mas o Paseo manteve o nome antigo: {error}",
   "{title} removed from the board with {cards} and from Paseo; files stay on disk": "{title} foi removido do quadro (com {cards}) e do Paseo; os arquivos permanecem no disco",
   "{title} removed from the board and from Paseo; files stay on disk": "{title} foi removido do quadro e do Paseo; os arquivos permanecem no disco",
   "{title} removed from the board with {cards}; it stays in Paseo": "{title} foi removido do quadro (com {cards}); permanece no Paseo",

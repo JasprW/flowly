@@ -242,7 +242,8 @@ export const pickNativeDirectory = defineRpc({
 export const updateProject = defineRpc({
   name: "projects.update",
   input: projectEdit,
-  output: projectSchema,
+  /** `paseoNameError`: the edit is saved, but Paseo kept its old project name (PHASE-01-SPEC §3). */
+  output: projectSchema.extend({ paseoNameError: z.string().optional() }),
 });
 export const createTask = defineRpc({
   name: "tasks.create",

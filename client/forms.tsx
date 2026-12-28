@@ -142,6 +142,8 @@ export function ProjectForm({
           ...(JSON.stringify(lanes) !== JSON.stringify(projectLanes(project)) ? { lanes } : {}),
           ...(JSON.stringify(agentModel) !== JSON.stringify(project.agentModel ?? null) ? { agentModel } : {}),
         });
+        if (saved.paseoNameError)
+          toast.error(t("Project renamed, but Paseo kept the old name: {error}", { error: saved.paseoNameError }));
         if (project.links && JSON.stringify(links) !== JSON.stringify(project.links.map((l) => l.target)))
           saved = await setLinks({ id: project.id, revision: saved.revision, links });
         if (onShowArchived && archivedShown !== !!showArchived) onShowArchived(archivedShown);
