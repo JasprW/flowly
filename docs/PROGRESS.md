@@ -6,6 +6,12 @@
 
 # Implementation progress
 
+## Progress always shows Target (card "progress信息完善") — 2026-12-28
+
+- User decision: the drawer's Progress shows the summary's Target on every card. Replaces the 2026-10-19 rule that hid it when the card has acceptance criteria. A separate Background field was considered and declined. Contracts: [WORKPAD-SPEC](WORKPAD-SPEC.md) §6.2, [TASK-SUMMARY-SPEC](TASK-SUMMARY-SPEC.md) §7, [DRAWER-SPEC](DRAWER-SPEC.md) "Focus from search" 7.
+- Display only: the summary prompt, storage and the native timeline row are unchanged. No tour, tip or telemetry change (the tour's Progress card already shows Target).
+- Checks: typecheck and the full suite pass (1690 passed, 6 skipped). Web client on Paseo 0.22.4, Tinylink card with acceptance criteria, 1700 px and 800 px (compact) wide: Target, Recap and Next all show ([shots](verification/progress-target-2026-12-28/)). Collapsed, the card shows State and Target; Recap and Next need *Show more* when Target is long. UNRUN: a physical phone.
+
 ## Local daemon connection on Paseo 0.21.4+ (card "卡片状态排查") — 2026-12-28
 
 - Report: a card moved from Done back to In review showed `Workspace is unavailable.` Its activity had `workspace_restore_skipped: The Paseo local credential is unavailable`. Paseo 0.21.4+ no longer writes `local-credential`; local clients use the owner socket (`ownerEndpoint` in `paseo.pid`). Every local connection had failed on this machine since the 2026-12-24 upgrade: workspace restore, clearing native unread state, and the other callers of `openLocalDaemon`.

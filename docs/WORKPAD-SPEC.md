@@ -2,7 +2,7 @@
 
 > 2026-10-28：本文部分内容被 [GUARDRAILS-SPEC](GUARDRAILS-SPEC.md) 取代（§12）。被取代：§2.1 的 validation / confusions / env / head / delivery、§3 的输入、§4.2 环境戳、§5 全部、§6.1 卡面信号、§6.2 的 Checks / Confusions、§6.3 的验证操作、§7 skill；仍有效：§2.2 Plan、§2.4 两种 revision、§6.3 的 acceptance 勾选、§9 项目开关。
 
-状态：2026-10-19 用户审阅定稿并要求实现。卡片任务 `78fb25af`。来源：[SYMPHONY-RESEARCH](SYMPHONY-RESEARCH.md) §2.3、§2.4、§3 P1/P2。用户已选“精简版”：Plan 从原生 todo 派生；agent 只写 Acceptance、Validation（三态 + sha）、Confusions；不做 Notes；workpad 用独立 revision；交付门槛与 sha 过期检测包含在内。定稿决定：没有 workpad 的卡交付不检查（§5.3）；有验收标准时隐藏 summary 的 Target（§6.2）；人可以把验证标为 pass，用当前 HEAD 盖章（§6.3）。
+状态：2026-10-19 用户审阅定稿并要求实现。卡片任务 `78fb25af`。来源：[SYMPHONY-RESEARCH](SYMPHONY-RESEARCH.md) §2.3、§2.4、§3 P1/P2。用户已选“精简版”：Plan 从原生 todo 派生；agent 只写 Acceptance、Validation（三态 + sha）、Confusions；不做 Notes；workpad 用独立 revision；交付门槛与 sha 过期检测包含在内。定稿决定：没有 workpad 的卡交付不检查（§5.3）；summary 的 Target 始终显示（§6.2，2026-12-28 用户改定，取代“有验收标准时隐藏”）；人可以把验证标为 pass，用当前 HEAD 盖章（§6.3）。
 
 ## 1. 目的
 
@@ -231,7 +231,7 @@ agent 调 `flowly_update_status(status=in_review)` 时（只在 agent 路径；�
 - **Confusions**：列表，每条可由人移除（“Resolved”）。
 - 新鲜度：打开该段且有跑过的验证时调用 `workpads.refresh`（§5.2），完成前显示已存的值，不显示加载态；HEAD 变了才刷新看板。
 
-与 summary 的分工（TASK-SUMMARY-SPEC）：workpad 有验收标准时，`TaskProgress` 不再显示 summary 的 `target`（Goal + 功能点），只显示 `state`、`recap`、`next`，避免同一件事写两遍。summarizer 的 prompt 和存储不变。
+与 summary 的分工（TASK-SUMMARY-SPEC）：`TaskProgress` 始终显示 summary 的 `target`，与 workpad 有没有验收标准、开关状态无关（2026-12-28 用户决定：几乎每张卡都有验收标准，隐藏后看不到卡片的目标；接受功能点与验收标准可能重复）。
 
 ### 6.3 人工操作（RPC）
 
@@ -280,7 +280,7 @@ CLI 用法段加入 `workpad` 子命令和 `status in_review --acknowledge-open`
   - `flowly_update_workpad` 返回 `WORKPAD_DISABLED`（不写入、不留回执）；`get_task` 返回 `workpadEnabled: false`、`workpad: null`、`plan: []`；skill 要求 agent 改在进度和交付说明里列出验收与验证，不重试；
   - 交付不检查（不返回 `WORKPAD_OPEN`，不记交付快照）；
   - 回合结束不记录 Plan、不刷新 HEAD；`workpads.check` / `workpads.resolve-confusion` 拒绝（“The workpad is turned off for this project.”），`workpads.refresh` 不执行 git；
-  - 卡面不显示 workpad 信号（包括 “Delivered with N open items”），抽屉不显示 Workpad 段，Progress 重新显示 summary 的 Target，`first-workpad` 提示不出现。
+  - 卡面不显示 workpad 信号（包括 “Delivered with N open items”），抽屉不显示 Workpad 段，`first-workpad` 提示不出现。
 - 已有的 workpad 与 Plan 数据保留不动；重新打开后照常显示，agent 读到的仍是关闭前的版本。
 
 ## 10. 验收

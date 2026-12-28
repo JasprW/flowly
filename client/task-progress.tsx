@@ -1,4 +1,3 @@
-import { useTaskDetail } from "./card-detail-query";
 import { perfStart, perfEnd, usePerfRender } from "./perf";
 import { useState } from "react";
 import { Icon, useToast } from "@getpaseo/plugin/client/react-native";
@@ -10,7 +9,6 @@ import { CardBody, CardField, CardFootnote, CardHeadline, ContentCard } from "./
 import { Marked, useMark } from "./drawer-focus";
 import { Section, type SectionState } from "./disclosure";
 import { summariesKey, useSummariesQuery } from "./queries";
-import { workpadEnabled, workpadOf } from "../shared/workpad";
 import { Button, Label, font, message, relativeTime } from "./ui";
 import { t } from "../shared/i18n";
 
@@ -23,17 +21,13 @@ export function cardProgress(overview: SummaryOverview | undefined, taskId: stri
   return overview?.latest.find((e) => e.taskId === taskId) || null;
 }
 
-/** Drawer "Progress": state, recap and next step, with refresh. */
+/** Drawer "Progress": state, target, recap and next step, with refresh. */
 export function TaskProgress({ taskId, active, section }: { taskId: string; active: boolean; section: SectionState }) {
   usePerfRender("switch.progress.commit");
   const switchStart = perfStart();
   const toast = useToast();
   const queryClient = useQueryClient();
   const overview = useSummaries(active);
-  // The workpad's acceptance criteria replace the summary's Target (WORKPAD-SPEC §6.2).
-  const { detail } = useTaskDetail();
-  const hideTarget =
-    workpadEnabled(detail?.project) && !!detail?.workpad?.acceptance.length;
   const refreshRpc = useRpc(rpc.refreshSummary);
   const [requesting, setRequesting] = useState(false);
   const latest = cardProgress(overview.data, taskId);
@@ -72,8 +66,7 @@ export function TaskProgress({ taskId, active, section }: { taskId: string; acti
           openWhen={mark}
           footer={<CardFootnote>{t("Updated {time}", { time: relativeTime(latest.at) })} · {modelLabel(latest.model)}</CardFootnote>}
         >
-          {/* A search hit in Target shows it even where the workpad replaces it (DRAWER-SPEC "Focus from search" 7). */}
-          <SummaryBody entry={hideTarget && mark?.field !== "target" ? { ...latest, target: "" } : latest} terms={mark?.terms} />
+          <SummaryBody entry={latest} terms={mark?.terms} />
         </ContentCard>
       ) : (
         <Label muted size={font.sm}>
