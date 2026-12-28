@@ -251,9 +251,9 @@ describe("native question answers (timelines checked 2026-10-22)", () => {
       questionAnswers([{ type: "tool_call", callId: "c", name: "AskUserQuestion", status: "completed", detail: { type: "plain_text", label, text } }]).map((a) => [a.id, a.ask, a.text]);
     // One question whose own text has blank lines, as a real session recorded it.
     expect(read("Add the guard?\n\nRisk: low.", "Add the guard?\n\nRisk: low.\nNo, explain and close")).toEqual([["c:0", "Add the guard?\n\nRisk: low.", "No, explain and close"]]);
-    expect(read("How long?", "How long?\n7\n\nWhich alphabet?\nbase58")).toEqual([["c:0", "How long?", "7"], ["c:1", "Which alphabet?", "base58"]]);
-    // Unclear where the next question starts: nothing the user said is dropped.
-    expect(read("How long?", "How long?\n7\n\nbecause it is short")).toEqual([["c:0", "How long?", "7\n\nbecause it is short"]]);
+    // A later question looks like a paragraph of the answer, so nothing after the first question is taken for one.
+    expect(read("How long?", "How long?\n7\n\nWhich alphabet?\nbase58")).toEqual([["c:0", "How long?", "7\n\nWhich alphabet?\nbase58"]]);
+    expect(read("How long?", "How long?\nUse 8.\n\nDo not remove the API.\nKeep the CLI too.")).toEqual([["c:0", "How long?", "Use 8.\n\nDo not remove the API.\nKeep the CLI too."]]);
     expect(read("How long?", "Something else")).toEqual([]);
   });
   it("tells Claude answers that share a header apart by the full question", () => {

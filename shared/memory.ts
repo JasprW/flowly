@@ -352,16 +352,12 @@ export function questionAnswers(items: readonly TurnItem[]): QuestionAnswer[] {
 
 /**
  * An answered Claude question as Paseo 0.22 keeps it: `label` is the first answered question, `text` one
- * "question\nanswer" block per question. Later questions are split off only when every block is one question line and
- * one answer line; otherwise all that follows the first question stays its answer, so nothing the user said is lost.
+ * "question\nanswer" block per question. Nothing tells a later question from a paragraph of an answer, so all that
+ * follows the first question stays its answer: the user's words are never read as a question.
  */
 function claudeAnswers(label: string, text: string, callId: string): QuestionAnswer[] {
-  if (!label.trim() || !text.startsWith(`${label}\n`)) return [];
-  const rest = text.slice(label.length + 1).trim();
-  const [first, ...later] = rest.split("\n\n").map((block) => block.split("\n").map((line) => line.trim()));
-  const clear = first!.length === 1 && later.every((lines) => lines.length === 2 && lines[0] && lines[1]);
-  const pairs = clear ? [[label.trim(), first![0]!], ...later] : [[label.trim(), rest]];
-  return pairs.flatMap(([ask, answer], i) => (answer ? [{ id: `${callId}:${i}`, ask: ask!, text: answer }] : []));
+  const answer = text.startsWith(`${label}\n`) ? text.slice(label.length + 1).trim() : "";
+  return label.trim() && answer ? [{ id: `${callId}:0`, ask: label.trim(), text: answer }] : [];
 }
 
 /**
