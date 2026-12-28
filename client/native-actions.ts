@@ -43,7 +43,7 @@ export async function wrapupNeed(client: Client, input: { taskId: string }): Pro
 export async function wrapupNow(client: Client, input: { taskId: string }): Promise<"done" | "needs-flowly"> {
   const check = await client.rpc(rpc.wrapupCheck, { id: input.taskId });
   if (check.blockers.length || check.warnings.length) return "needs-flowly";
-  await client.rpc(rpc.wrapup, { id: input.taskId, revision: check.revision, acknowledgeWarnings: false, keepCard: true });
+  await client.rpc(rpc.wrapup, { id: input.taskId, revision: check.revision, acknowledgedWarnings: [], keepCard: true });
   return "done";
 }
 

@@ -6,32 +6,30 @@ import { join } from "node:path";
 import { BoardStore } from "./store";
 import { BoardService } from "./service";
 
-// `paseo project delete` is the only native project removal; record calls instead of running it.
-const calls: string[][] = [];
+// The native project is removed over the local connection; record calls instead of reaching a daemon.
+const calls: string[] = [];
 let deleteFails = false;
-vi.mock("node:child_process", async (original) => {
-  const actual = await original<typeof import("node:child_process")>();
-  return {
-    ...actual,
-    execFile: (file: string, args: string[], options: unknown, callback: (e: unknown, r?: unknown) => void) => {
-      const cb = typeof options === "function" ? (options as typeof callback) : callback;
-      // The resolved CLI: bare `paseo` or the installed app's.
-      if (/(^|\/)paseo$/.test(file)) {
-        calls.push(args);
-        if (deleteFails) cb(Object.assign(new Error("failed"), { stderr: "Error: project busy\n" }));
-        else cb(null, { stdout: JSON.stringify({ projectId: args[2], removedWorkspaceIds: ["w1", "w2"] }), stderr: "" });
-        return;
-      }
-      return (actual.execFile as Function)(file, args, options, callback);
+let closed = 0;
+vi.mock("./local-daemon", () => ({
+  openLocalDaemon: async () => ({
+    removeProject: async (id: string) => {
+      calls.push(id);
+      if (deleteFails) throw new Error("project busy");
+      return { removedWorkspaceIds: ["w1", "w2"] };
     },
-  };
-});
+    close: async () => void closed++,
+  }),
+}));
+
+// Never let this file reach the real `paseo` CLI.
+vi.mock("./paseo-cli", () => ({ runPaseo: async () => Promise.reject(new Error("no CLI call expected")) }));
 
 let dir = "";
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "ultra-remove-paseo-"));
   calls.length = 0;
   deleteFails = false;
+  closed = 0;
 });
 afterEach(() => rm(dir, { recursive: true, force: true }));
 
@@ -81,7 +79,8 @@ test("removing from Paseo deletes the native project after the board record", as
   const x = await setup("idle");
   const result = await x.service.removeProject({ id: "p", revision: 1, alsoPaseo: true }, x.paseo);
   expect(result.paseo).toEqual({ removed: true, workspaces: 2, error: "" });
-  expect(calls[0].slice(0, 3)).toEqual(["project", "delete", "native"]);
+  expect(calls).toEqual(["native"]);
+  expect(closed).toBe(1);
   expect((await x.store.read()).projects).toEqual([]);
 });
 
@@ -89,6 +88,7 @@ test("a failed Paseo step is reported while the board removal stands", async () 
   const x = await setup("idle");
   deleteFails = true;
   const result = await x.service.removeProject({ id: "p", revision: 1, alsoPaseo: true }, x.paseo);
-  expect(result.paseo).toEqual({ removed: false, workspaces: 0, error: "Error: project busy" });
+  expect(result.paseo).toEqual({ removed: false, workspaces: 0, error: "project busy" });
+  expect(closed).toBe(1);
   expect((await x.store.read()).projects).toEqual([]);
 });

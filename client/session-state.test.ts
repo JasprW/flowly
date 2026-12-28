@@ -47,6 +47,9 @@ test("an idle session with background tasks running says so instead of finished 
   expect(sessionState({ ...working, status: "running" }).label).toBe("Running");
   expect(sessionState({ ...working, attentionReason: "permission" }).label).toBe("Waiting for approval");
   expect(sessionState({ ...working, backgroundWork: { count: 0 } }).label).toBe("Idle");
+  // Newer Paseo also counts idle heartbeats; only `runningCount` is work in progress.
+  expect(sessionState({ ...working, backgroundWork: { count: 1, runningCount: 0 } }).label).toBe("Idle");
+  expect(sessionState({ ...working, backgroundWork: { count: 2, runningCount: 1 } }).label).toBe("Background tasks running");
 });
 test("finished and ended signals never replace a newer turn or user message", () => {
   expect(sessionState({ ...actor, attentionReason: "finished" }).label).toBe(

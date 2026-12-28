@@ -1,6 +1,6 @@
 import type { PaseoApi } from "@getpaseo/client";
 import type { BoardStore } from "./store";
-import { HISTORY_PAGE, TURN_MAX_ENTRIES, slimTimeline, type TailPage, type TimelineCursor } from "../shared/session-tail";
+import { HISTORY_PAGE, TURN_MAX_ENTRIES, slimTimeline, type TailPage, type TimelineCursor, type TimelineRetirement } from "../shared/session-tail";
 
 type TailInput = {
   taskId: string;
@@ -44,7 +44,11 @@ export class SessionTailService {
     if (!agent || agent.workspaceId !== task.workspaceId)
       throw new Error("Session is unavailable or belongs to a different workspace.");
     if (first.reset || first.staleCursor) return { entries: [], epoch: first.epoch, reset: true };
-    if (mode !== "turn") return page(first.entries, first);
+    if (mode !== "turn") {
+      // Paseo 0.18+; the pinned SDK does not type it.
+      const { retirements } = first as { retirements?: TimelineRetirement[] };
+      return { ...page(first.entries, first), ...(retirements?.length ? { retirements } : {}) };
+    }
     return this.turn(first, read, input.maxEntries ?? TURN_MAX_ENTRIES);
   }
 

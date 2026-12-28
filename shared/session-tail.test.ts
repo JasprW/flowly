@@ -101,3 +101,14 @@ test("an older page read for a window that was replaced meanwhile is dropped, no
   const replaced = win(range(300, 600));
   expect(mergeOlder(replaced, { epoch: "e", entries: range(50, 99), hasOlder: true }, { epoch: "e", seq: 100 })).toBe(replaced);
 });
+
+test("a rewind that keeps the epoch (Paseo 0.18+) drops the retired entries from the window", () => {
+  const window = windowFromPage({ entries: range(1, 20), epoch: "e", startCursor: { epoch: "e", seq: 1 } })!;
+  const page = { epoch: "e", entries: [entry(13), entry(14), entry(22)], retirements: [{ seq: 21, retireFromSeq: 15 }] };
+  const merged = mergeNewer(window, page)!;
+  expect(merged.entries.map((e) => e.seqStart)).toEqual([...range(1, 14).map((e) => e.seqStart), 22]);
+  // The next refresh still covers the retirement: applying it again changes nothing.
+  expect(mergeNewer(merged, page)!.entries).toEqual(merged.entries);
+  // The loaded start itself was rewound: read the current turn again.
+  expect(mergeNewer(window, { epoch: "e", entries: [entry(22)], retirements: [{ seq: 21, retireFromSeq: 1 }] })).toBeNull();
+});

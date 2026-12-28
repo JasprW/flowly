@@ -97,7 +97,7 @@ try {
       const own = state.entries.filter((e) => e.source?.taskId === card.id && e.status !== 'deleted');
       for (const e of own) log('cleanup-memory', await rpc('memory.delete', { id: e.id, revision: e.revision }).catch((x) => ({ error: String(x) })));
       const t = (await rpc('board.read', {})).tasks.find((x) => x.id === card.id);
-      if (t) log('cleanup-delete', await rpc('tasks.delete', { id: card.id, revision: t.revision, archive: true, acknowledgeWarnings: true }));
+      if (t) log('cleanup-delete', await rpc('tasks.delete', { id: card.id, revision: t.revision, archive: true, acknowledgedWarnings: (await rpc('tasks.delete-check', { id: card.id })).warnings }));
       const board = await rpc('board.read', {});
       const after = await memory();
       log('cleanup-verify', {

@@ -203,7 +203,7 @@ try {
     if (c?.cardId) {
       const board = await rpc('board.read', {});
       const task = board.tasks.find((x) => x.id === c.cardId);
-      if (task) await log('cleanup-delete', await rpc('tasks.delete', { id: task.id, revision: task.revision, archive: true, acknowledgeWarnings: true }));
+      if (task) await log('cleanup-delete', await rpc('tasks.delete', { id: task.id, revision: task.revision, archive: true, acknowledgedWarnings: (await rpc('tasks.delete-check', { id: task.id })).warnings }));
       await sleep(2500);
       const after = await rpc('board.read', {});
       const statuses = {};

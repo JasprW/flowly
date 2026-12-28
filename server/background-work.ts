@@ -21,7 +21,8 @@ export async function deliveringBackgroundWork(paseo: PaseoApi, agentId: string)
     const work = (paseo.agents.ref(agentId) as { backgroundWork?: { list?: (o: { timeout: number }) => Promise<Item[]> } }).backgroundWork;
     if (typeof work?.list !== "function") return undefined;
     const items = await work.list({ timeout: READ_TIMEOUT_MS });
-    return items.slice(0, 20).map(describeWork);
+    // Newer Paseo also lists heartbeats, which only wait for their next time.
+    return items.filter((item) => item.kind !== "heartbeat").slice(0, 20).map(describeWork);
   } catch {
     return undefined;
   }

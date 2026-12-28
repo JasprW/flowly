@@ -5,21 +5,20 @@
 // it creates is removed in `finally`.
 // Usage: node e2e.mjs <plugin root>
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 const root = process.argv[2];
 const { DaemonClient } = await import(join(root, "node_modules/@getpaseo/client/dist/daemon-client.js"));
 const home = process.env.PASEO_HOME || join(homedir(), ".paseo");
-const listen = JSON.parse(readFileSync(join(home, "paseo.pid"), "utf8")).listen;
-const token = readFileSync(join(home, "local-credential"), "utf8").trim();
+const { localDaemonOptions } = await import(join(root, "scripts/local-daemon-options.mjs"));
 const client = new DaemonClient({
-  url: `ws://${listen}/ws`, clientId: "ultra-kanban-restore-e2e", clientType: "cli",
-  localCredential: () => token, reconnect: { enabled: false }, connectTimeoutMs: 5000,
+  ...localDaemonOptions(home), clientId: "ultra-kanban-restore-e2e", clientType: "cli",
+  reconnect: { enabled: false }, connectTimeoutMs: 5000,
 });
 await client.connect();
-const rpc = (method, input) => client.invokePluginRpc("paseo-ultra-kanban", method, input);
+const rpc = (method, input) => client.invokePluginRpc("flowly", method, input);
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const stamp = Date.now();
@@ -99,11 +98,11 @@ try {
 
     // Done, then wrap up keeping the card (what the Done prompt does), unless auto wrap-up already did.
     let current = await rpc("tasks.update", { id: t.id, revision: t.revision, status: "done" });
-    await sleep(3000);
-    const auto = (await events(t.id)).some((e) => e.action === "workspace_auto_archived");
+    // Auto wrap-up runs in the background and waits for the session's summary first; without it this takes the full 20 s.
+    const auto = await waitFor(async () => (await events(t.id)).some((e) => e.action === "workspace_auto_archived"), "auto wrap-up", 20000).catch(() => false);
     if (!auto) {
       current = await task(t.id);
-      const result = await rpc("tasks.wrapup", { id: t.id, revision: current.revision, acknowledgeWarnings: true, keepCard: true });
+      const result = await rpc("tasks.wrapup", { id: t.id, revision: current.revision, acknowledgedWarnings: (await rpc("tasks.wrapup-check", { id: t.id })).warnings, keepCard: true });
       note("wrap-up", result.note);
     } else note("auto wrap-up archived it");
     const archived = await client.inspectWorkspaceRecovery(t.workspaceId);

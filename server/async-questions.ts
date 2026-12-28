@@ -15,9 +15,9 @@ const PERMISSION_PREFIX = "permission-";
 type Request = { id?: unknown; name?: unknown; kind?: unknown; input?: unknown };
 type Resolution = { behavior?: unknown; updatedInput?: unknown };
 /**
- * The session's timeline epoch read when the question was asked, and when that read finished (ms since epoch). A rewind
- * gives the timeline a new epoch and an epoch never comes back, so the same one read later means no rewind since `at`
- * (§4.2 ⑥).
+ * The session's timeline epoch read when the question was asked, and when that read finished (ms since epoch). Before
+ * Paseo 0.18 a rewind gives the timeline a new epoch and an epoch never comes back, so the same one read later means no
+ * rewind since `at` (§4.2 ⑥); newer hosts keep the epoch and list rewinds as retirements (`rewoundSince`).
  */
 export type AskedEpoch = { epoch: string; at: number };
 /**

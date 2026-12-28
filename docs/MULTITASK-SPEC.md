@@ -39,19 +39,19 @@
 | 检查 | 级别 | 说明 |
 | --- | --- | --- |
 | session 运行中/启动中 | 阻止 | 先停止或等待结束 |
-| session 空闲但有后台任务在跑（Paseo 0.16，agent 快照 `backgroundWork.count > 0`） | 阻止 | “N session(s) has/have background tasks still running. Stop them or wait for them to finish first.” 归档会结束这些任务（测试、dev server 等）。旧宿主快照没有该字段，按 0 处理，行为不变。自动 Wrap up 和删除卡片时的归档用同一预检，所以同样被阻止 |
+| session 空闲但有后台任务在跑（Paseo 0.16，agent 快照 `backgroundWork.runningCount ?? count` 大于 0；新版 Paseo 的 `count` 含空闲 heartbeat，不算在跑） | 阻止 | “N session(s) has/have background tasks still running. Stop them or wait for them to finish first.” 归档会结束这些任务（测试、dev server 等）。旧宿主快照没有该字段，按 0 处理，行为不变。自动 Wrap up 和删除卡片时的归档用同一预检，所以同样被阻止 |
 | workspace 正在归档或不可用 | 阻止（不可用时只允许归档看板记录） | — |
 | 未提交改动（仅 worktree） | 警告 | 归档后 Paseo 可能删除 worktree 目录，改动会丢失 |
 | 未推送提交 `git rev-list --count HEAD --not --remotes`（仅 worktree） | 警告 | 分支保留，但提交只在本地 |
 | Git 状态无法读取（仅 worktree） | 警告 | — |
 
 - 收尾动作按 workspace 类型区分：
-  - **worktree**：归档该 workspace。Paseo 会同时归档其 session 和终端；当它是该 worktree 的最后一个活动引用时，Paseo 会移除 worktree 目录，分支保留。
+  - **worktree**：归档该 workspace。Paseo 会同时归档其 session 和终端；当它是该 worktree 的最后一个活动引用时，Paseo 会移除 worktree 目录，分支保留。Paseo 0.22+ 有警告时拒绝归档且不改动任何东西（返回 `warnings`）：用户已在弹窗确认未提交改动、且 Paseo 只报 `worktree.uncommitted_changes` 时，Flowly 带 `force` 再归档一次；其它警告（插件检查、新启动的 agent、检查之后才出现的改动）没有给用户看过，不强制，把 Paseo 的原因报给用户。自动 Wrap up 从不强制，原因写进 `workspace_auto_archive_skipped`。
   - **directory / checkout / local_checkout**：不归档 workspace（它可能是项目根或用户的常用目录），只逐个归档该 workspace 内未归档的 session。
   - 两种情况最后都把卡片标为已归档，记录活动 `wrapped_up`（含已归档的 session 数、是否归档了 workspace、被确认的警告）。
 - 确认：
   - 有阻止项时，“Wrap up” 不可点。
-  - 有警告时，按钮为危险样式，文案为 “Wrap up anyway”；请求带 `acknowledgeWarnings=true`。
+  - 有警告时，按钮为危险样式，文案为 “Wrap up anyway”；请求带 `acknowledgedWarnings`，即弹窗里显示的警告原文。服务端执行前重新检查，出现任何不在其中的警告（包括未提交改动数量变了）就拒绝，不归档任何东西，弹窗刷新后由用户重新确认；刷新失败时弹窗不使用上一次的检查结果：收尾不可执行，删除只能保留 Paseo 资源。设备离线时检查照常发出（daemon 可能就在本机）；检查被暂停时弹窗显示正在检查，收尾和删除都不可执行。服务端检查之后、强制归档之前的一两秒内再出现的改动不再复查（用户决定 2026-12-28）。
   - 服务端执行前重新检查。若出现新的阻止项，或警告变化且未被确认，则拒绝并返回最新检查结果。
 - 请求带卡片 `revision`，卡片已被他人修改时返回冲突。
 - 执行顺序：资源归档在前，卡片归档在后。

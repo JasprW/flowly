@@ -38,6 +38,7 @@ The SDK's `agent.timeline.refetch` (`@getpaseo/client` 0.11.x, protocol `fetch_a
 - The header line "Recent output · open in Paseo for the full conversation" becomes "Current turn" plus the Load earlier row.
 - Older pages are immutable and not polled. Only the live end refreshes (see §3).
 - An `epoch` change, `reset` or `gap` drops the loaded pages and reloads the current turn (the timeline was rewritten, e.g. by compaction or a reload).
+- A rewind on Paseo 0.18+ keeps the epoch: the page lists `retirements` (`{ seq, retireFromSeq }`), and loaded entries that start in `[retireFromSeq, seq)` are dropped. When the first loaded entry is one of them, the current turn is read again.
 
 ### 1.4 Data contract
 
@@ -50,7 +51,8 @@ input:  { taskId, agentId, limit (1..100),
           maxEntries?: number (≤ 300) }                   // turn
 output: { entries: TailEntry[] (+ seqEnd),
           epoch?: string, startCursor?: {epoch,seq} | null,
-          hasOlder?: boolean, reset?: boolean }
+          hasOlder?: boolean, reset?: boolean,
+          retirements?: { seq, retireFromSeq }[] }         // before/after
 ```
 
 - `turn`: the daemon pages `before` in steps of 100 until it finds a `user_message`, `hasOlder` is false or `maxEntries` is reached, and returns the slim entries from that user message on.

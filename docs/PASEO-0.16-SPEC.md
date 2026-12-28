@@ -63,7 +63,7 @@
   - 自动验收：交付时该 session 仍有后台任务在跑（例如测试进程），把它们写进评审输入，不等待（`docs/AUTO-REVIEW-SPEC.md` §4.4）。不等待的原因：后台任务可能是永不结束的 dev server 或 watcher，等待会让评审无限期挂起。
   - Wrap up 预检：有后台任务在跑的 session 与“运行中”同样阻止 Wrap up（`docs/MULTITASK-SPEC.md`）。自动 Wrap up 与删除卡片时的归档沿用同一预检，所以也被阻止。
   - 卡片 session 状态：“空闲但有后台任务”单独显示为 `Background tasks running`，不显示成已完成。
-- **读取方式**：Wrap up 预检与 session 状态读 agent 快照里的 `backgroundWork.count`（宿主随 agent 更新推送，不另外轮询）；自动验收在交付时调一次 `backgroundWork.list()`（5 秒超时，最多 20 条）取描述。旧宿主的快照没有这个字段，按 0 处理；`list` 不存在或失败时当作没有后台任务。
+- **读取方式**：Wrap up 预检与 session 状态读 agent 快照里的 `backgroundWork.runningCount ?? count`（新版 Paseo 的 `count` 含空闲 heartbeat；`shared/background-work.ts`；宿主随 agent 更新推送，不另外轮询）；自动验收在交付时调一次 `backgroundWork.list()`（5 秒超时，最多 20 条）取描述，略去 `heartbeat` 项。旧宿主的快照没有这个字段，按 0 处理；`list` 不存在或失败时当作没有后台任务。
 - **旧宿主**：不查询，行为同今天。
 - **验收**：0.16 宿主上，有后台任务的 session 阻止 Wrap up 并显示原因；自动验收在有后台任务时按 AUTO-REVIEW-SPEC 新增的规则处理；查询失败按 B 降级，不阻塞交付。
 

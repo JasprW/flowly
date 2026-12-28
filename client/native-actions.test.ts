@@ -79,7 +79,7 @@ test("wrapupNow leaves blockers and warnings to Flowly, else wraps up keeping th
   expect(x.calls.some((c) => c.name === "tasks.wrapup")).toBe(false);
   x.state.check.warnings = [];
   expect(await wrapupNow(x.client as never, { taskId: "t1" })).toBe("done");
-  expect(x.calls.find((c) => c.name === "tasks.wrapup")?.input).toEqual({ id: "t1", revision: 8, acknowledgeWarnings: false, keepCard: true });
+  expect(x.calls.find((c) => c.name === "tasks.wrapup")?.input).toEqual({ id: "t1", revision: 8, acknowledgedWarnings: [], keepCard: true });
 });
 
 test("idea actions re-check the idea is open; New card opens the board with the idea", async () => {

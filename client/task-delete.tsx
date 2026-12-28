@@ -10,6 +10,7 @@ import { wrapupSettings, wrapupSettingsValues } from "../shared/settings";
 import { Modal } from "./modal";
 import { Actions, Button, Choices, Label, Notice, Theme, font, message, space } from "./ui";
 import { CheckRow } from "./wrapup";
+import { currentCheck } from "./wrapup-check";
 import { t, tn } from "../shared/i18n";
 
 export type DeleteResult = z.infer<typeof rpc.deleteTask.output>;
@@ -39,8 +40,10 @@ export function DeleteTaskDialog({
     queryKey: ["flowly", "delete-check", task.id],
     queryFn: () => checkDelete({ id: task.id }),
     staleTime: 0,
+    // The daemon can be on this machine: ask it even when the device is offline.
+    networkMode: "always",
   });
-  const data = check.data;
+  const data = currentCheck(check);
   // Nothing left to archive: the workspace is gone (e.g. an old wrap-up removed it) and no session is live.
   const nothing = !!data && !data.workspace;
   const archivable = !!data && !nothing && !data.blockers.length;
@@ -62,11 +65,13 @@ export function DeleteTaskDialog({
           id: task.id,
           revision: task.revision,
           archive,
-          acknowledgeWarnings: archive && !!data?.warnings.length,
+          acknowledgedWarnings: archive ? data!.warnings : [],
         }),
       );
     } catch (e) {
       setError(message(e));
+      // A new warning must be on screen before it can be confirmed.
+      void check.refetch();
       setPending(false);
     }
   }
@@ -88,7 +93,7 @@ export function DeleteTaskDialog({
           <View style={{ gap: 12 }}>
             <Label>
               {t("The card, its activity and progress summaries leave Flowly and cannot be restored from the board. A copy of the removed records is kept in the plugin's data folder.")}</Label>
-            {check.isPending ? (
+            {check.isPending || check.isPaused ? (
               <Label muted>{t("Checking its Paseo sessions…")}</Label>
             ) : check.error ? (
               <Notice>{t("Could not check Paseo: {message}. The card can still be deleted; Paseo keeps its sessions.", { message: message(check.error) })}</Notice>
@@ -131,7 +136,7 @@ export function DeleteTaskDialog({
               <Button
                 danger
                 icon="Trash2"
-                disabled={pending || check.isPending}
+                disabled={pending || check.isFetching || check.isPaused}
                 onPress={() => void confirm()}
               >
                 {pending ? t("Deleting…") : archive ? t("Archive and delete") : t("Delete permanently")}
