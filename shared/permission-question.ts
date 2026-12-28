@@ -1,9 +1,10 @@
 /**
  * Agent questions and permission requests answered from a Flowly session
  * (SESSION-QUESTION-SPEC). Mirrors Paseo's shared question form so an answer
- * given here reaches the provider exactly as one given in Paseo: answers are
- * keyed by question header, several choices are joined with ", ", and the
- * provider maps headers back to the full question text.
+ * given here reaches the provider exactly as one given in Paseo: each answer is
+ * kept under the question's header and under its full text (Paseo 0.22 tells
+ * questions with the same header apart by the text; older hosts and the other
+ * providers read the header), and several choices are joined with ", ".
  */
 
 export interface PendingRequest {
@@ -129,20 +130,24 @@ export function nextUnanswered(questions: readonly FormQuestion[], draft: Questi
 
 export function buildAnswers(questions: readonly FormQuestion[], draft: QuestionDraft): Record<string, string> {
   const answers: Record<string, string> = {};
+  const answer = (q: FormQuestion, value: string) => {
+    answers[q.header] = value;
+    answers[q.question] = value;
+  };
   questions.forEach((q, i) => {
     const labels = (draft.selected[i] || []).map((o) => q.options[o]?.label).filter((l): l is string => !!l);
     const typed = draft.other[i]?.trim();
     if (showsTextInput(q)) {
       if (typed) {
-        answers[q.header] = q.multiSelect ? [...labels, typed].join(", ") : typed;
+        answer(q, q.multiSelect ? [...labels, typed].join(", ") : typed);
         return;
       }
       if (q.allowEmpty && q.options.length === 0) {
-        answers[q.header] = "";
+        answer(q, "");
         return;
       }
     }
-    if (labels.length) answers[q.header] = labels.join(", ");
+    if (labels.length) answer(q, labels.join(", "));
   });
   return answers;
 }

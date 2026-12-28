@@ -9,6 +9,13 @@ const ask = (id: string, ...titles: string[]) => ({
 });
 const allow = (...answers: string[]) => ({ behavior: "allow", updatedInput: { answers: Object.fromEntries(answers.map((a, i) => [`Question ${i + 1}`, a])) } });
 
+test("reads answers given by question index, as Paseo 0.22 does before the header", () => {
+  const q = new AsyncQuestionTitles();
+  q.remember("a1", ask("c1", "Which label?", "Where?"));
+  q.resolved("a1", "permission-c1", { behavior: "allow", updatedInput: { answers: { "0": "Rerun", "Question 1": "Retry", "Question 2": "Drawer" } } });
+  expect(q.answers("a1")[0]!.pairs.map((p) => p.text)).toEqual(["Rerun", "Drawer"]);
+});
+
 test("pairs the answers of the request actually answered with its titles, as the message Paseo sends, and when it was answered", () => {
   let now = 1_000;
   const q = new AsyncQuestionTitles(() => now);

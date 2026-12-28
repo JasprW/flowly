@@ -68,7 +68,7 @@ test("single select replaces and clears typed text; multi select toggles", () =>
   expect(typeOther(draft, questions, 1, "x").selected[1]).toEqual([0]);
 });
 
-test("answers are keyed by header and match Paseo's encoding", () => {
+test("answers are keyed by header and full question and match Paseo's encoding", () => {
   let draft = emptyDraft(questions);
   expect(allAnswered(questions, draft)).toBe(false);
   draft = choose(draft, questions, 0, 0);
@@ -77,13 +77,26 @@ test("answers are keyed by header and match Paseo's encoding", () => {
   draft = choose(draft, questions, 1, 0);
   draft = typeOther(draft, questions, 1, "  Billing ");
   expect(allAnswered(questions, draft)).toBe(true);
-  expect(buildAnswers(questions, draft)).toEqual({ Database: "Postgres", Features: "Auth, Search, Billing" });
+  const answers = {
+    Database: "Postgres",
+    "Which database should we use?": "Postgres",
+    Features: "Auth, Search, Billing",
+    "Which features?": "Auth, Search, Billing",
+  };
+  expect(buildAnswers(questions, draft)).toEqual(answers);
   const reply = answerReply(request, questions, draft);
   expect(reply).toEqual({
     behavior: "allow",
-    updatedInput: { ...request.input, answers: { Database: "Postgres", Features: "Auth, Search, Billing" } },
+    updatedInput: { ...request.input, answers },
   });
-  expect(buildAnswers(questions, typeOther(emptyDraft(questions), questions, 0, " Mongo "))).toEqual({ Database: "Mongo" });
+  expect(buildAnswers(questions, typeOther(emptyDraft(questions), questions, 0, " Mongo "))).toEqual({ Database: "Mongo", "Which database should we use?": "Mongo" });
+});
+
+test("questions that share a header keep their own answers under the full question (Paseo 0.22)", () => {
+  const options = [{ label: "Yes" }, { label: "No" }];
+  const same = parseQuestions({ id: "p", kind: "question", input: { questions: [{ question: "Keep the API?", header: "Scope", options }, { question: "Keep the CLI?", header: "Scope", options }] } })!;
+  const answers = buildAnswers(same, choose(choose(emptyDraft(same), same, 0, 0), same, 1, 1));
+  expect(answers).toMatchObject({ "Keep the API?": "Yes", "Keep the CLI?": "No" });
 });
 
 test("dismiss denies, except empty-allowed free-text questions submit empty", () => {
@@ -95,7 +108,7 @@ test("dismiss denies, except empty-allowed free-text questions submit empty", ()
   };
   const qs = parseQuestions(free)!;
   expect(allAnswered(qs, emptyDraft(qs))).toBe(true);
-  expect(dismissReply(free, qs, emptyDraft(qs))).toEqual({ behavior: "allow", updatedInput: { ...free.input, answers: { Notes: "" } } });
+  expect(dismissReply(free, qs, emptyDraft(qs))).toEqual({ behavior: "allow", updatedInput: { ...free.input, answers: { Notes: "", "Anything else?": "" } } });
 });
 
 test("pending requests tolerate missing or malformed host data", () => {

@@ -246,6 +246,21 @@ describe("native question answers (timelines checked 2026-10-22)", () => {
     expect(questionAnswers([older]).map((a) => a.text)).toEqual(["8 characters"]);
     expect(questionAnswers([{ ...claude, status: "failed" }])).toEqual([]);
   });
+  it("reads Claude answers from the plain text a Paseo 0.22 timeline keeps", () => {
+    const read = (label: string, text: string) =>
+      questionAnswers([{ type: "tool_call", callId: "c", name: "AskUserQuestion", status: "completed", detail: { type: "plain_text", label, text } }]).map((a) => [a.id, a.ask, a.text]);
+    // One question whose own text has blank lines, as a real session recorded it.
+    expect(read("Add the guard?\n\nRisk: low.", "Add the guard?\n\nRisk: low.\nNo, explain and close")).toEqual([["c:0", "Add the guard?\n\nRisk: low.", "No, explain and close"]]);
+    expect(read("How long?", "How long?\n7\n\nWhich alphabet?\nbase58")).toEqual([["c:0", "How long?", "7"], ["c:1", "Which alphabet?", "base58"]]);
+    // Unclear where the next question starts: nothing the user said is dropped.
+    expect(read("How long?", "How long?\n7\n\nbecause it is short")).toEqual([["c:0", "How long?", "7\n\nbecause it is short"]]);
+    expect(read("How long?", "Something else")).toEqual([]);
+  });
+  it("tells Claude answers that share a header apart by the full question", () => {
+    const questions = [{ question: "Keep the API?", header: "Scope" }, { question: "Keep the CLI?", header: "Scope" }];
+    const answers = { Scope: "No", "Keep the API?": "Yes", "Keep the CLI?": "No" };
+    expect(questionAnswers([{ type: "tool_call", callId: "c", name: "AskUserQuestion", status: "completed", detail: { input: { questions, answers }, output: "" } }]).map((a) => a.text)).toEqual(["Yes", "No"]);
+  });
   it("reads Codex request_user_input answers from the metadata", () => {
     const codex = {
       type: "tool_call",

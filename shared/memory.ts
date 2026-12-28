@@ -306,7 +306,8 @@ function quotedPairs(output: string): Map<string, string> {
  * The questions the user answered through a native question tool in this turn (§4.0), as checked on
  * real timelines on 2026-10-22:
  * - Claude `AskUserQuestion`: a completed tool call; questions in `detail.input.questions`, answers in
- *   `detail.output` as `"question"="answer"` pairs (the sentence around them differs by Claude Code version).
+ *   `detail.output` as `"question"="answer"` pairs (the sentence around them differs by Claude Code version). Paseo 0.22
+ *   keeps plain text instead (`claudeAnswers`).
  * - Codex `request_user_input` (sync): a completed tool call with `metadata.questions` and `metadata.answers` by question id.
  * - Codex `request_user_input_async`: the turn only asks; the answers come back as a user message starting
  *   with "Answers to your questions:" and one "title\nanswer" block per question, read only when every block is one title line and one answer line. Its own tool call is skipped:
@@ -318,15 +319,19 @@ export function questionAnswers(items: readonly TurnItem[]): QuestionAnswer[] {
   items.forEach((item, index) => {
     const callId = str(item.callId) || `item-${index}`;
     if (item.type === "tool_call" && item.name === "AskUserQuestion" && item.status === "completed" && isRecord(item.detail)) {
+      if (item.detail.type === "plain_text") {
+        out.push(...claudeAnswers(str(item.detail.label), str(item.detail.text), callId));
+        return;
+      }
       const input = isRecord(item.detail.input) ? item.detail.input : {};
       const output = item.detail.output;
       const text = typeof output === "string" ? output : isRecord(output) ? str(output.output) || JSON.stringify(output) : "";
       const pairs = quotedPairs(text);
-      const byHeader = isRecord(input.answers) ? input.answers : {};
+      const answers = isRecord(input.answers) ? input.answers : {};
       (Array.isArray(input.questions) ? input.questions : []).forEach((q, i) => {
         if (!isRecord(q)) return;
         const question = str(q.question).trim();
-        const answer = (pairs.get(question) ?? str(byHeader[str(q.header)])).trim();
+        const answer = (pairs.get(question) ?? (str(answers[str(q.question)]) || str(answers[str(q.header)]))).trim();
         if (question && answer) out.push({ id: `${callId}:${i}`, ask: question, text: answer });
       });
     } else if (item.type === "tool_call" && item.name === "request_user_input" && item.status === "completed" && isRecord(item.metadata)) {
@@ -343,6 +348,20 @@ export function questionAnswers(items: readonly TurnItem[]): QuestionAnswer[] {
     }
   });
   return out;
+}
+
+/**
+ * An answered Claude question as Paseo 0.22 keeps it: `label` is the first answered question, `text` one
+ * "question\nanswer" block per question. Later questions are split off only when every block is one question line and
+ * one answer line; otherwise all that follows the first question stays its answer, so nothing the user said is lost.
+ */
+function claudeAnswers(label: string, text: string, callId: string): QuestionAnswer[] {
+  if (!label.trim() || !text.startsWith(`${label}\n`)) return [];
+  const rest = text.slice(label.length + 1).trim();
+  const [first, ...later] = rest.split("\n\n").map((block) => block.split("\n").map((line) => line.trim()));
+  const clear = first!.length === 1 && later.every((lines) => lines.length === 2 && lines[0] && lines[1]);
+  const pairs = clear ? [[label.trim(), first![0]!], ...later] : [[label.trim(), rest]];
+  return pairs.flatMap(([ask, answer], i) => (answer ? [{ id: `${callId}:${i}`, ask: ask!, text: answer }] : []));
 }
 
 /**
