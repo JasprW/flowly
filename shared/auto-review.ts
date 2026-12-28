@@ -526,23 +526,29 @@ export const conversationLimits = { perSession: 200, messages: 30, total: 12_000
 const reworkMark = "[Flowly auto review";
 // Provider injections, and messages one agent sends another (their full report, not the user's request).
 const injectedMessage = /^(<task-notification|<system-reminder|<command-|<local-command|<paseo-system)/;
-/** One thing the user said: a message, or an answer given in a question tool with the agent's question kept apart (§4.2, E2). */
-export type ConversationEntry = string | { ask: string; answer: string };
+/**
+ * One thing the user said: a message, or an answer given in a question tool with the agent's question kept apart (§4.2,
+ * E2). `unsure`: the answer's text may also hold the agent's later questions.
+ */
+export type ConversationEntry = string | { ask: string; answer: string; unsure?: true };
 const clipText = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
-/** The user's own words in an entry, the only part a quote may come from: for a question-tool answer the whole answer, never the question (B1, E2). */
-export const userWords = (entry: ConversationEntry) => (typeof entry === "string" ? entry : entry.answer);
+/** The user's own words in an entry, the only part a quote may come from: for a question-tool answer the whole answer, never the question (B1, E2); nothing when the answer is unsure. */
+export const userWords = (entry: ConversationEntry) => (typeof entry === "string" ? entry : entry.unsure ? undefined : entry.answer);
 /** An entry as the review session reads it. */
-export const conversationLine = (entry: ConversationEntry) => (typeof entry === "string" ? entry : `Answered the agent's question: "${entry.ask}" → ${entry.answer}`);
+export const conversationLine = (entry: ConversationEntry) =>
+  typeof entry === "string"
+    ? entry
+    : `Answered the agent's question${entry.unsure ? " (the text after → may also hold the agent's later questions; context only, do not quote it)" : ""}: "${entry.ask}" → ${entry.answer}`;
 /** The card's user messages and question-tool answers across its sessions, oldest first, without rework messages and injections. */
-export function conversationForReview(messages: readonly { at: string; text: string; ask?: string }[]): ConversationEntry[] {
+export function conversationForReview(messages: readonly { at: string; text: string; ask?: string; unsure?: true }[]): ConversationEntry[] {
   const kept = messages
-    .map((m) => ({ at: m.at, text: m.text.trim(), ask: m.ask?.replace(/\s+/g, " ").trim() }))
+    .map((m) => ({ at: m.at, text: m.text.trim(), ask: m.ask?.replace(/\s+/g, " ").trim(), unsure: m.unsure }))
     .filter((m) => m.text && (m.ask !== undefined || (!m.text.startsWith(reworkMark) && !injectedMessage.test(m.text))))
     .sort((a, b) => a.at.localeCompare(b.at))
     .slice(-conversationLimits.messages)
     .map((m): ConversationEntry => {
       const text = clipText(m.text, conversationLimits.each);
-      return m.ask === undefined ? text : { ask: clipText(m.ask, 500), answer: text };
+      return m.ask === undefined ? text : { ask: clipText(m.ask, 500), answer: text, ...(m.unsure ? { unsure: true as const } : {}) };
     });
   // Keep the newest within the total; the earliest go first.
   let total = 0;

@@ -410,5 +410,10 @@ test("E2: a question-tool answer keeps the question apart; only the whole answer
   ]);
   expect(userWords(said[1]!)).toBe('Rename "Retry" → "Rerun" in the drawer');
   expect(userWords("Plain message")).toBe("Plain message");
+  // Text that may hold the agent's own later questions is context only, never the user's words.
+  const [unsure] = conversationForReview([{ at: "a", ask: "How long?", text: "7\n\nDrop the API?\nNo", unsure: true }]);
+  expect(unsure).toEqual({ ask: "How long?", answer: "7\n\nDrop the API?\nNo", unsure: true });
+  expect(userWords(unsure!)).toBeUndefined();
+  expect(conversationLine(unsure!)).toContain("do not quote it");
   expect(conversationLine(said[1]!)).toBe('Answered the agent\'s question: "What should the button say?" → Rename "Retry" → "Rerun" in the drawer');
 });

@@ -62,7 +62,7 @@ import {
 import { sizeOf, type CardItem, type GuardrailEntry } from "../shared/guardrails";
 import type { BoardStore } from "./store";
 import { isSummarizer } from "../shared/summary";
-import { CODEX_ANSWERS_PREFIX, questionAnswers, type TurnItem } from "../shared/memory";
+import { CODEX_ANSWERS_PREFIX, questionAnswers, type ExactAnswers, type TurnItem } from "../shared/memory";
 import type { AnsweredQuestions, SessionQuestions } from "./async-questions";
 import { logFailure } from "./error-report";
 import { resolveWorktree, worktreeBase } from "./review-worktree";
@@ -465,6 +465,7 @@ export async function readConversation(
   task: Pick<Task, "workspaceId">,
   paseo: PaseoApi,
   questions: (agentId: string) => SessionQuestions = () => ({ answered: [], known: () => false }),
+  claude?: (agentId: string, callId: string) => ReturnType<ExactAnswers>,
 ): Promise<ConversationEntry[] | null> {
   const ids: string[] = [];
   let cursor: string | undefined;
@@ -478,7 +479,7 @@ export async function readConversation(
     logFailure("Flowly auto review could not list the card's sessions:", e);
     return null;
   }
-  const messages: { at: string; text: string; ask?: string }[] = [];
+  const messages: { at: string; text: string; ask?: string; unsure?: true }[] = [];
   for (const id of ids) {
     const handle = paseo.agents.ref(id);
     const res = await handle.timeline.refetch({ direction: "tail", limit: conversationLimits.perSession, projection: "projected" }).catch(() => null);
@@ -500,7 +501,7 @@ export async function readConversation(
         continue;
       }
       // Answers given in AskUserQuestion or Codex request_user_input (tool calls with structured questions).
-      for (const qa of questionAnswers([item])) messages.push({ at, text: qa.text, ask: qa.ask });
+      for (const qa of questionAnswers([item], (callId) => claude?.(id, callId))) messages.push({ at, text: qa.text, ask: qa.ask, unsure: qa.unsure });
     }
   }
   return conversationForReview(messages);

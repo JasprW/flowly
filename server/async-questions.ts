@@ -116,7 +116,8 @@ export class AsyncQuestionTitles {
   }
 }
 
-function put<T>(store: Map<string, Map<string, T>>, agentId: string, callId: string, value: T): void {
+/** Keeps the newest `perSession` values of the newest `sessions` sessions. */
+export function put<T>(store: Map<string, Map<string, T>>, agentId: string, callId: string, value: T): void {
   let session = store.get(agentId);
   if (session) store.delete(agentId);
   else session = new Map();

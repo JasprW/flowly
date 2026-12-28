@@ -33,6 +33,7 @@ import {
 import { GuardrailsService } from "./guardrails";
 import { reviewPrompt } from "./review-session";
 import { AsyncQuestionTitles } from "./async-questions";
+import { ClaudeQuestions } from "./claude-questions";
 import { ReviewSnapshots } from "./review-snapshots";
 import type { AgentService } from "./agent-service";
 import type { ChangeShape, Lane } from "../shared/model";
@@ -1744,6 +1745,31 @@ test("only the user's answer in a question tool counts as quoted evidence, not t
   expect(await run('Rename "Retry"')).toMatchObject({ state: "failed", quote: 'Rename "Retry"' });
   expect(await run('"Rerun" in the drawer')).toMatchObject({ state: "failed" });
   expect(await run("What should the button say")).toMatchObject({ state: "na", reason: "no evidence" });
+});
+
+test("several Claude answers on Paseo 0.22: each answer can be quoted, the agent's later question never, with or without the hook's pairs (§4.2)", async () => {
+  const questions = [{ question: "Keep the API?", header: "Scope" }, { question: "Drop the CLI?", header: "Scope" }];
+  const answers = { Scope: "Not now", "Keep the API?": "Yes please", "Drop the CLI?": "Not now" };
+  const item = { type: "tool_call", callId: "toolu_1", name: "AskUserQuestion", status: "completed", detail: { type: "plain_text", label: "Keep the API?", text: "Keep the API?\nYes please\n\nDrop the CLI?\nNot now" } };
+  const paseo = {
+    agents: {
+      list: async () => ({ entries: [{ agent: { id: "a1", workspaceId: "w" } }], pageInfo: {} }),
+      ref: () => ({ timeline: { refetch: async () => ({ entries: [{ timestamp: "t1", item }], hasOlder: false }) } }),
+    },
+  } as unknown as Parameters<typeof readConversation>[1];
+  const claude = new ClaudeQuestions();
+  const verdict = async (quote: string) => {
+    const said = await readConversation({ workspaceId: "w" }, paseo, undefined, (id, callId) => claude.answers(id, callId));
+    const x = await setup({ conversation: async () => said, llm: async () => ({ model: "m", verdicts: [{ id: "goal", verdict: "fail", detail: "Wrong.", quote }] }) });
+    return (await x.deliver("development")).tasks[0]!.review!.items.find((i) => i.id === "goal");
+  };
+  // The hooks saw nothing (asked before a reload): the text is context only.
+  expect(await verdict("Drop the CLI")).toMatchObject({ state: "na", reason: "no evidence" });
+  claude.remember("a1", { id: "permission-x", name: "AskUserQuestion", kind: "question", input: { questions }, metadata: { toolUseId: "toolu_1" } });
+  claude.resolved("a1", "permission-x", { behavior: "allow", updatedInput: { answers } });
+  expect(await verdict("Drop the CLI")).toMatchObject({ state: "na", reason: "no evidence" });
+  expect(await verdict("Yes please")).toMatchObject({ state: "failed" });
+  expect(await verdict("Not now")).toMatchObject({ state: "failed" });
 });
 
 test("signals at review end: reviews and passes counted; two misfires in 30 days pause a guideline with an event (§6.6, §6.7)", async () => {

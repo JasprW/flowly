@@ -322,6 +322,18 @@ test("native question answers become answer clues once; the Codex answers messag
   ]);
 });
 
+test("several Claude answers on Paseo 0.22 become one clue each from the hook's pairs, and none when the text is unsure", async () => {
+  const x = await setup();
+  const item = { type: "tool_call", callId: "toolu_1", name: "AskUserQuestion", status: "completed", detail: { type: "plain_text", label: "How long?", text: "How long?\n7\n\nWhich alphabet?\nbase58" } };
+  await x.memory.recordTurn(x.identity, [item], await x.store.read());
+  expect((await x.memory.store.read()).clues).toEqual([]);
+  await x.memory.recordTurn(x.identity, [item], await x.store.read(), () => [{ ask: "How long?", text: "7" }, { ask: "Which alphabet?", text: "base58" }]);
+  expect((await x.memory.store.read()).clues.map((c) => [c.kind, c.ask, c.text])).toEqual([
+    ["answer", "How long?", "7"],
+    ["answer", "Which alphabet?", "base58"],
+  ]);
+});
+
 test("the finished-card review stores at most one general memory with evidence, hard-deletes its session, and does not rerun without new material", async () => {
   const x = await setup();
   x.memory.attach(x.model);
