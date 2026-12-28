@@ -57,6 +57,8 @@ export function WrapupModal({
     enabled: open,
     gcTime: 0,
     staleTime: 0,
+    // The daemon can be on this machine: ask it even when the device is offline.
+    networkMode: "always",
   });
   const data = currentCheck(check);
   const blocked = !data || data.blockers.length > 0;
@@ -111,7 +113,7 @@ export function WrapupModal({
             <Label muted size={font.sm}>
               {t("To skip this question, turn on Auto wrap up in Flowly settings.")}</Label>
           )}
-          {check.isPending ? (
+          {check.isPending || check.isPaused ? (
             <Label muted>{t("Checking…")}</Label>
           ) : check.error ? (
             <Notice>{message(check.error)}</Notice>

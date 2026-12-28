@@ -40,6 +40,8 @@ export function DeleteTaskDialog({
     queryKey: ["flowly", "delete-check", task.id],
     queryFn: () => checkDelete({ id: task.id }),
     staleTime: 0,
+    // The daemon can be on this machine: ask it even when the device is offline.
+    networkMode: "always",
   });
   const data = currentCheck(check);
   // Nothing left to archive: the workspace is gone (e.g. an old wrap-up removed it) and no session is live.
@@ -91,7 +93,7 @@ export function DeleteTaskDialog({
           <View style={{ gap: 12 }}>
             <Label>
               {t("The card, its activity and progress summaries leave Flowly and cannot be restored from the board. A copy of the removed records is kept in the plugin's data folder.")}</Label>
-            {check.isPending ? (
+            {check.isPending || check.isPaused ? (
               <Label muted>{t("Checking its Paseo sessions…")}</Label>
             ) : check.error ? (
               <Notice>{t("Could not check Paseo: {message}. The card can still be deleted; Paseo keeps its sessions.", { message: message(check.error) })}</Notice>
@@ -134,7 +136,7 @@ export function DeleteTaskDialog({
               <Button
                 danger
                 icon="Trash2"
-                disabled={pending || check.isFetching}
+                disabled={pending || check.isFetching || check.isPaused}
                 onPress={() => void confirm()}
               >
                 {pending ? t("Deleting…") : archive ? t("Archive and delete") : t("Delete permanently")}
