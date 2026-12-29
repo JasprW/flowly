@@ -1,4 +1,6 @@
 import { afterEach, expect, test } from "vitest";
+import { setHostPaseo } from "./host-paseo";
+import { callScope } from "./agent-fixture";
 import type { PaseoApi } from "@getpaseo/client";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -233,4 +235,18 @@ test("daily digest follows summary model priority and records the successful mod
   expect(x.created.map((a) => a.config?.provider)).toEqual(["claude/claude-sonnet-5-5", "claude/claude-haiku-5-5"]);
   expect(x.removed).toEqual(["digest-1", "digest-2"]);
   expect(x.archived()).toBe(0);
+});
+
+test("digests run after the handler's connection closed (Paseo 0.23)", async () => {
+  const x = await setup();
+  setHostPaseo(x.paseo);
+  try {
+    const scope = callScope(x.paseo);
+    x.service.refresh({ projectId: "p", tz: "UTC", day: "2026-10-15" }, scope.paseo);
+    scope.end();
+    await settle(x);
+    expect((await x.service.digest({ projectId: "p", tz: "UTC", day: "2026-10-15" }, x.paseo)).entry).toMatchObject({ headline: "Login is ready for review" });
+  } finally {
+    setHostPaseo(null);
+  }
 });

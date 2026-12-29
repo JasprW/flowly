@@ -1,4 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
+import { setHostPaseo } from "./host-paseo";
+import { callScope } from "./agent-fixture";
 import { SessionMetadataSync, taskMetadata, workspaceBindings } from "./session-metadata";
 import { hostSupports, resetHostSupport } from "./host-support";
 
@@ -375,5 +377,23 @@ test.each([false, true])("a deletion during the bindings read still runs full cl
     release();
     sync.stop();
     vi.useRealTimers();
+  }
+});
+
+test("later passes use the long-lived connection, not a handler's closed one (Paseo 0.23)", async () => {
+  const { paseo, writes } = fakePaseo([{ id: "a1" }], async () => undefined);
+  setHostPaseo(paseo);
+  try {
+    const sync = new SessionMetadataSync(Date.now, 0, async () => ({ sessions: [{ agentId: "a1", taskId: "t1" }], workspaces: [] }));
+    const attached = callScope(paseo as object);
+    sync.attach(attached.paseo as never);
+    attached.end();
+    await sync.fromBindings();
+    const chips = callScope(paseo as object);
+    chips.end();
+    await sync.sync(chips.paseo as never, [{ agentId: "a1", taskId: "t2" }]);
+    expect(writes.map(([, patch]) => patch["flowly.taskId"])).toEqual(["t1", "t2"]);
+  } finally {
+    setHostPaseo(null);
   }
 });

@@ -4,6 +4,7 @@ import { outputLanguage } from "../shared/ai-language";
 import type { LocaleCode } from "../shared/i18n";
 import { enabledStatuses, laneEnabled, laneName } from "../shared/lanes";
 import type { PaseoApi } from "@getpaseo/client";
+import { lastingPaseo } from "./host-paseo";
 import { randomUUID } from "node:crypto";
 import { ideaTitleKey } from "../shared/ideas";
 import { nextMovesAction, noMovesNote } from "../shared/next-moves";
@@ -223,7 +224,7 @@ export class AgentService {
   /** Per-session last read of the card's artifacts, for `unread` (CARD-ARTIFACTS-SPEC §4.2). */
   readonly artifactReads: ArtifactReadStore;
   attach(paseo: PaseoApi) {
-    this.paseo = paseo;
+    this.paseo = lastingPaseo(paseo);
   }
   get sdkReady() {
     return !!this.paseo;

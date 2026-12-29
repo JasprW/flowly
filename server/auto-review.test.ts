@@ -1,4 +1,6 @@
 import { afterEach, expect, test } from "vitest";
+import { setHostPaseo } from "./host-paseo";
+import { callScope } from "./agent-fixture";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -2987,4 +2989,24 @@ test("runCheck: an abort ends the command and its children at once", async () =>
   expect(result.spawnError).toBeUndefined();
   expect(result.timedOut).toBe(false);
   await rm(dir, { recursive: true, force: true });
+});
+
+test("Rerun reviews after the handler's connection closed (Paseo 0.23)", async () => {
+  const seen: unknown[] = [];
+  const x = await setup({ llm: async (input, api) => { seen.push(api); return passAll(input, api); } });
+  await x.deliver("development");
+  await x.reviews.idle();
+  await x.store.mutate((b) => { b.tasks[0]!.status = "in_review"; });
+  seen.length = 0;
+  setHostPaseo(x.paseo);
+  try {
+    const scope = callScope(x.paseo);
+    await x.reviews.rerun("t", scope.paseo);
+    scope.end();
+    await x.reviews.idle();
+    expect(seen).toEqual([x.paseo]);
+    expect(seen[0]).toBe(x.paseo);
+  } finally {
+    setHostPaseo(null);
+  }
 });

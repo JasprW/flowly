@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { PaseoApi } from "@getpaseo/client";
+import { lastingPaseo } from "./host-paseo";
 import type { LocaleCode } from "../shared/i18n";
 import type { BoardStore } from "./store";
 import type { FlowLog } from "./flow-log";
@@ -207,10 +208,10 @@ export class WorkflowInsightsService {
   }
 
   attach(paseo: PaseoApi) {
-    this.paseo = paseo;
+    this.paseo = lastingPaseo(paseo);
     if (this.pendingBackfill) {
       this.pendingBackfill = false;
-      this.jobs.track(this.backfillAll(paseo).catch(log("backfill")));
+      this.jobs.track(this.backfillAll(this.paseo).catch(log("backfill")));
     }
   }
   /** The switch was turned on: backfill now, or as soon as a Paseo connection is known. */
@@ -419,7 +420,7 @@ export class WorkflowInsightsService {
     this.attach(paseo);
     if (this.running.has(projectId)) return { queued: false };
     this.running.add(projectId);
-    const job = this.chain.then(() => this.execute(projectId, paseo, manual));
+    const job = this.chain.then(() => this.execute(projectId, lastingPaseo(paseo), manual));
     this.chain = job.then(
       () => undefined,
       () => undefined,

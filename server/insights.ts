@@ -3,6 +3,7 @@ import { createHidden } from "./background-agent";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { PaseoApi } from "@getpaseo/client";
+import { lastingPaseo } from "./host-paseo";
 import { backgroundWorkspaces, type BackgroundWorkspaces } from "./background-workspace";
 import { daemonRemoveAgent, type RemoveAgent } from "./summarizer-remove";
 import type { LocaleCode } from "../shared/i18n";
@@ -348,7 +349,8 @@ export class InsightsService {
    * another runs replaces any earlier waiting one, so clicking through days generates only
    * the running one and the last selected.
    */
-  private queue(input: DayInput & { day: string }, force: boolean, paseo: PaseoApi) {
+  private queue(input: DayInput & { day: string }, force: boolean, caller: PaseoApi) {
+    const paseo = lastingPaseo(caller);
     const running = this.generating.get(input.projectId);
     if (running === input.day) return;
     if (running !== undefined) this.pending.set(input.projectId, { input, force, paseo });

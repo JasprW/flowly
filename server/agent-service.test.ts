@@ -1,10 +1,11 @@
 import { afterEach, expect, test } from "vitest";
+import { setHostPaseo } from "./host-paseo";
 import { readFile, rm, writeFile, stat } from "node:fs/promises";
 import { AgentService } from "./agent-service";
 import { BoardStore } from "./store";
 import { ToolSecrets, digest } from "./tool-context";
 import { toolFailure } from "./tool-error";
-import { agentFixture } from "./agent-fixture";
+import { agentFixture, callScope } from "./agent-fixture";
 import { openNextMoves } from "../shared/next-moves";
 import { answersReminder, ideasReminder, movesReminder, outputsReminder } from "./reminders";
 import { setupReminder } from "../shared/card-setup";
@@ -1174,4 +1175,18 @@ test("get_task gives each card image its absolute path, and the context names th
   const path = images.pathOf("t", task.images![0]);
   expect(ctx.task.images).toEqual([{ ...task.images![0], absolutePath: path }]);
   expect(toolContextSchema.parse(ctx).task.images![0].absolutePath).toBe(path);
+});
+
+test("agent tools keep working after the handler that gave the connection returned (Paseo 0.23)", async () => {
+  const f = await agentFixture();
+  setHostPaseo(f.paseo);
+  try {
+    const scope = callScope(f.paseo);
+    f.service.attach(scope.paseo);
+    scope.end();
+    expect((await f.service.get(f.identity)).task.id).toBe("t");
+  } finally {
+    setHostPaseo(null);
+    await rm(f.root, { recursive: true, force: true });
+  }
 });

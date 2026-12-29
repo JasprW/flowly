@@ -1,4 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
+import { setHostPaseo } from "./host-paseo";
+import { callScope } from "./agent-fixture";
 import { readFile, readdir, rm, writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { PaseoApi } from "@getpaseo/client";
@@ -474,4 +476,20 @@ test("manual memory review notifies running start and finish", async () => {
     await x.memory.manual("t", x.model); await x.memory.idle();
     expect(states).toEqual([["t"], []]);
   } finally { x.memory.onRunningChange = null; }
+});
+
+test("a manual memory review runs after the handler's connection closed (Paseo 0.23)", async () => {
+  const x = await setup();
+  setHostPaseo(x.model);
+  try {
+    await x.store.mutate((board) => { board.tasks[0]!.status = "done"; });
+    await x.summaries.add({ taskId: "t", model: "m", agentIds: ["actor"], state: "Done", target: "T", recap: "R", next: "" });
+    const scope = callScope(x.model);
+    await x.memory.manual("t", scope.paseo);
+    scope.end();
+    await x.memory.idle();
+    expect(x.created).toHaveLength(1);
+  } finally {
+    setHostPaseo(null);
+  }
 });

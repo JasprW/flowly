@@ -3,6 +3,7 @@ import { createHidden } from "./background-agent";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { PaseoApi } from "@getpaseo/client";
+import { lastingPaseo } from "./host-paseo";
 import type { LocaleCode } from "../shared/i18n";
 import type { BoardStore } from "./store";
 import { laneName } from "../shared/lanes";
@@ -352,7 +353,7 @@ export class SummaryService {
       if (!best || at > best.at) best = { agentId, at, items: lastTurn(entries.map((e) => e.item)) };
     }
     if (!best) throw new Error("No conversation to summarize yet.");
-    this.jobs.track(this.enqueue(taskId, best.agentId, best.items, paseo, best.at || undefined));
+    this.jobs.track(this.enqueue(taskId, best.agentId, best.items, lastingPaseo(paseo), best.at || undefined));
     return { queued: true };
   }
 }
