@@ -111,3 +111,17 @@ test("an image added right after the session was read is found", async () => {
   texts.push(`![shot](${x.png})`);
   await expect(live.read()).resolves.toMatchObject({ dataUri: expect.any(String) });
 });
+
+test("a session rewound while it is read keeps nothing of what was read before", async () => {
+  const x = await setup("");
+  const page = (text: string, hasOlder: boolean, extra = {}) => ({ epoch: "e", entries: [{ item: { type: "assistant_message", text } }], startCursor: { epoch: "e", seq: 5 }, hasOlder, ...extra });
+  let rewound = false;
+  const refetch = async ({ cursor }: { cursor?: unknown }) => {
+    if (!cursor) return rewound ? page("hello", false) : page(`![shot](${x.png})`, true);
+    rewound = true;
+    return page("", false, { reset: true });
+  };
+  const paseo = { agents: { ref: () => ({ refresh: async () => ({ agent: { id: "a", workspaceId: "w" } }), timeline: { refetch } }) } } as unknown as PaseoApi;
+  await expect(x.service.read({ taskId: "t", agentId: "a", src: join(x.root, "other.png") }, paseo)).rejects.toThrow(/not part of this session/);
+  await expect(x.service.read({ taskId: "t", agentId: "a", src: x.png }, paseo)).rejects.toThrow(/not part of this session/);
+});

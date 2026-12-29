@@ -11,7 +11,7 @@
 - Report: images further up a long session showed `That image is not part of this session.` The files were still there.
 - Cause: `sessions.image` looked for the path in one read of the newest 500 entries. Paseo 0.23 gives a plugin at most 200 entries or 512 KB per read, whatever is asked for, so anything older was refused (and beyond 500 entries it always was).
 - Fix: `server/session-images.ts` reads back page by page until the image is found or the session starts, and shares the pages between the images of a session. An image added within 15 s of the last read is found too. Contract: [UI-REFRESH-SPEC](UI-REFRESH-SPEC.md) §7j.
-- Checks: three regression tests failed before and pass after; typecheck and the full suite pass (1722 passed, 6 skipped). In the reported session (676 entries, 29 images) every image is served, 0.6 s for all of them at once; a path that is not in the session is still refused. The user confirmed that the images show again in the app. No tour, tip or telemetry change (bug fix).
+- Checks: four regression tests failed before and pass after; typecheck and the full suite pass (1723 passed, 6 skipped). In the reported session (676 entries, 29 images) every image is served, 0.6 s for all of them at once; a path that is not in the session is still refused. The user confirmed that the images show again in the app. No tour, tip or telemetry change (bug fix).
 
 ## Full-screen image viewer with zoom (card "图片预览优化") — 2026-12-29
 

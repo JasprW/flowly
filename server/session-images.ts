@@ -62,9 +62,9 @@ export class SessionImageService {
       const entries = page.entries || [];
       // Every page must start earlier than the one before, so the search always ends.
       const moved = !!page.startCursor && (!scan.cursor || page.startCursor.seq < scan.cursor.seq);
-      // Rewritten while reading: what follows would not connect to what was read.
+      // Rewritten while reading: what was read may no longer be in the session.
       if (page.reset || page.staleCursor || (scan.epoch !== undefined && page.epoch !== scan.epoch)) {
-        scan.done = true;
+        this.scans.delete(agentId);
         return false;
       }
       const text = JSON.stringify(entries);
