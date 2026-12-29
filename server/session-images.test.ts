@@ -56,3 +56,44 @@ test("an image file that is gone is a plain answer, not a system error", async (
   expect((error as Error).message).toBe("The image file no longer exists.");
   expect((error as NodeJS.ErrnoException).code).toBeUndefined();
 });
+
+/** A timeline the host serves at most `cap` entries at a time, whatever limit is asked for. */
+function paged(x: Awaited<ReturnType<typeof setup>>, texts: string[], cap: number) {
+  let reads = 0;
+  const paseo = {
+    agents: {
+      ref: () => ({
+        refresh: async () => ({ agent: { id: "a", workspaceId: "w" } }),
+        timeline: {
+          refetch: async ({ cursor }: { cursor?: { epoch: string; seq: number } }) => {
+            reads++;
+            const end = cursor ? cursor.seq : texts.length;
+            const start = Math.max(0, end - cap);
+            return { epoch: "e", entries: texts.slice(start, end).map((text) => ({ item: { type: "assistant_message", text } })), startCursor: { epoch: "e", seq: start }, hasOlder: start > 0 };
+          },
+        },
+      }),
+    },
+  } as unknown as PaseoApi;
+  return { read: () => x.service.read({ taskId: "t", agentId: "a", src: x.png }, paseo), reads: () => reads };
+}
+
+test("finds an image far back in a long session, and still refuses one that is nowhere in it", async () => {
+  const x = await setup("");
+  const filler = Array.from({ length: 700 }, (_, i) => `message ${i}`);
+  const long = paged(x, [`![shot](${x.png})`, ...filler], 100);
+  // Opening a long session asks for many images at once: the pages are read once, not per image.
+  await Promise.all([long.read(), long.read(), long.read()]);
+  expect(long.reads()).toBe(8);
+  const y = await setup("");
+  await expect(paged(y, filler, 100).read()).rejects.toThrow(/not part of this session/);
+});
+
+test("an image added right after the session was read is found", async () => {
+  const x = await setup("");
+  const texts = ["hello"];
+  const live = paged(x, texts, 100);
+  await expect(live.read()).rejects.toThrow(/not part of this session/);
+  texts.push(`![shot](${x.png})`);
+  await expect(live.read()).resolves.toMatchObject({ dataUri: expect.any(String) });
+});

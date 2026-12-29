@@ -2,7 +2,7 @@ export type ImageRef = { src: string; alt: string };
 
 const placeholder = /\[Image(?: #\d+)?:\s*source:\s*([^\]\n]+?)\s*\]/g;
 const markdown = /!\[([^\]\n]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g;
-const imageExt = /\.(png|jpe?g|gif|webp)$/i;
+export const imageExt = /\.(png|jpe?g|gif|webp)$/i;
 
 /** Whether a reference may be shown: http(s) URLs, or absolute/file:// paths to image files. */
 export function displayableImage(src: string) {

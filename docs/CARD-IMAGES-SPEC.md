@@ -49,7 +49,7 @@ CardImage = { id, name, mimeType, bytes, createdAt }
 
 ### 4.1 显示
 
-- 侧栏描述区（`client/drawer.tsx`）：描述文字下方一排 64×64 缩略图（`AttachmentThumb` 同款，`client/image-attach.tsx`），超出换行；无图片时不占位。点缩略图打开插件 Modal 看原图（手机为全屏），可左右切换、删除。
+- 侧栏描述区（`client/drawer.tsx`）：描述文字下方一排 64×64 缩略图（`AttachmentThumb` 同款，`client/image-attach.tsx`），超出换行；无图片时不占位。点缩略图打开全屏看图层（[IMAGE-VIEWER-SPEC](IMAGE-VIEWER-SPEC.md)），可缩放、左右切换、删除。
 - 只在侧栏打开且描述区可见时请求缩略图；原图只在打开大图时请求。
 - 看板卡面不显示图片或数量（同产物，CARD-ARTIFACTS-SPEC §10）。
 

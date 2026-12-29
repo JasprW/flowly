@@ -138,7 +138,7 @@
 
 | 文件类型 | 返回 |
 | --- | --- |
-| 图片（png/jpg/gif/webp，≤8 MB） | `dataUri`，客户端复用 session 图片查看器 |
+| 图片（png/jpg/gif/webp，≤8 MB） | `dataUri`，用全屏看图层显示（[IMAGE-VIEWER-SPEC](IMAGE-VIEWER-SPEC.md)），不进预览弹层 |
 | 文本（md/txt/json/yaml/log/源码等，按扩展名与无 NUL 字节判断，≤256 KB） | `text`；Markdown 用会话渲染器，其中的本地链接可打开 Paseo 文件页签（[SESSION-UX-SPEC](SESSION-UX-SPEC.md#local-file-links)）。打开后关闭预览，其余文本等宽显示 |
 | 目录 | 前 200 个条目名（不递归） |
 | 其他或超限 | `{ unsupported: true, size }`，界面显示大小与 **Copy path** |

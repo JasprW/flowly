@@ -6,6 +6,22 @@
 
 # Implementation progress
 
+## Older session images refused (card "图片预览优化") — 2026-12-29
+
+- Report: images further up a long session showed `That image is not part of this session.` The files were still there.
+- Cause: `sessions.image` looked for the path in one read of the newest 500 entries. Paseo 0.23 gives a plugin at most 200 entries or 512 KB per read, whatever is asked for, so anything older was refused (and beyond 500 entries it always was).
+- Fix: `server/session-images.ts` reads back page by page until the image is found or the session starts, and shares the pages between the images of a session. An image added within 15 s of the last read is found too. Contract: [UI-REFRESH-SPEC](UI-REFRESH-SPEC.md) §7j.
+- Checks: two regression tests failed before and pass after; typecheck and the full suite pass (1720 passed, 6 skipped). In the reported session (676 entries, 29 images) every image is served, 0.6 s for all of them at once; a path that is not in the session is still refused. The user confirmed that the images show again in the app. No tour, tip or telemetry change (bug fix).
+
+## Full-screen image viewer with zoom (card "图片预览优化") — 2026-12-29
+
+- User request: image previews no longer sit in a modal box, and can be zoomed. Description images, session images and image artifacts share `client/image-viewer.tsx`. Contract: [IMAGE-VIEWER-SPEC](IMAGE-VIEWER-SPEC.md).
+- Checks: typecheck and the full suite pass (1718 passed, 6 skipped). Paseo web client on the Tinylink project, 1700 px and 400 px wide: 28 of 28 checks pass, covering all three entry points, wheel, double click, buttons, drag limits, paging, removal, every way to close, and a two-finger pinch through the browser's touch input ([evidence](verification/image-viewer-2026-12-29/)); fixtures removed.
+- Auto review round 1: artifacts were routed by file extension, so an extensionless link to a PNG lost its image and a folder named `x.png` lost its listing. The type the daemon returns decides now (`previewSurface`); both cases are in the live check.
+- UNRUN: a physical phone (none was connected), including pinch, double tap and Android Back there; the desktop app's trackpad pinch.
+- Known limit: in a browser a trackpad pinch also zooms the page; stopping it needs a DOM wheel listener, which the client rules do not allow.
+- No tip, tour or heartbeat change: the entry points are unchanged and the zoom controls are on screen.
+
 ## Plugin process exit on Paseo 0.23 — 2026-12-29
 
 - Report: Flowly 1.8.0 exited about a minute after the daemon moved from 0.22.4 to 0.23.0. Since 0.23 an RPC handler's `context.paseo` is closed when the handler returns; the composer's unawaited queue drain used it afterwards and its rejection ended the process.

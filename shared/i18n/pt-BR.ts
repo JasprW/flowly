@@ -1476,6 +1476,8 @@ const catalog: Catalog = {
   "Back from session, then close sidebar, then leave a project page": "Voltar da sessão, depois fechar a barra lateral, depois sair da página do projeto",
   "Previous image": "Imagem anterior",
   "Next image": "Próxima imagem",
+  "Zoom in": "Ampliar",
+  "Zoom out": "Reduzir",
   "At most {cardImageLimit} images per card.": "No máximo {cardImageLimit} imagens por cartão.",
   "Cards can hold images: paste or drop them into the description in Edit task. Agents see them as part of the description.": "Cartões podem ter imagens: cole ou solte-as na descrição em Editar tarefa. Os agentes as veem como parte da descrição.",
   "Images in descriptions": "Imagens nas descrições",

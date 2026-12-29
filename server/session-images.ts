@@ -13,23 +13,69 @@ const mime: Record<string, string> = {
   ".webp": "image/webp",
 };
 
+/** How long what was read of a session is reused: opening one asks for all its images at once. */
+const REUSE_MS = 15_000;
+/** Bound on one search; this is far beyond real sessions. */
+const MAX_PAGES = 200;
+
+type Cursor = { epoch: string; seq: number };
+type Scan = { at: number; text: string; pages: number; epoch?: string; cursor?: Cursor; done: boolean };
+
 /**
  * Serves images referenced by a card session's own transcript (pasted images
  * live as local paths on the daemon machine, which clients cannot read). Not a
  * general file reader: the path must be an image file referenced in that
- * session's recent timeline, and the session must belong to the card.
+ * session's timeline, and the session must belong to the card.
  */
 export class SessionImageService {
-  private cache = new Map<string, { at: number; text: string }>();
+  private scans = new Map<string, Scan>();
+  private searches = new Map<string, Promise<unknown>>();
   constructor(readonly store: BoardStore) {}
 
-  private async transcript(agentId: string, paseo: PaseoApi) {
-    const hit = this.cache.get(agentId);
-    if (hit && Date.now() - hit.at < 15000) return hit.text;
-    const response = await paseo.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 500, projection: "projected" });
-    const text = JSON.stringify(response.entries || []);
-    this.cache.set(agentId, { at: Date.now(), text });
-    return text;
+  /** Whether the session's timeline mentions `needle`. One search at a time per session, so they share the pages. */
+  private mentions(agentId: string, needle: string, paseo: PaseoApi) {
+    const search = (this.searches.get(agentId) ?? Promise.resolve()).catch(() => undefined).then(() => this.search(agentId, needle, paseo));
+    this.searches.set(agentId, search);
+    const settled = () => {
+      if (this.searches.get(agentId) === search) this.searches.delete(agentId);
+    };
+    search.then(settled, settled);
+    return search;
+  }
+
+  private async search(agentId: string, needle: string, paseo: PaseoApi) {
+    for (const [id, scan] of this.scans) if (Date.now() - scan.at >= REUSE_MS) this.scans.delete(id);
+    const reused = this.scans.get(agentId);
+    if (reused && (reused.text.includes(needle) || (await this.readBack(agentId, reused, needle, paseo)))) return true;
+    // Nothing reused, or the image is newer than what was read.
+    const scan: Scan = { at: Date.now(), text: "", pages: 0, done: false };
+    this.scans.set(agentId, scan);
+    return this.readBack(agentId, scan, needle, paseo);
+  }
+
+  /** Reads older pages until one mentions `needle` or the session starts. Paseo 0.23 caps a page at 200 entries or 512 KB, whatever the limit. */
+  private async readBack(agentId: string, scan: Scan, needle: string, paseo: PaseoApi) {
+    while (!scan.done) {
+      const page = await paseo.agents.ref(agentId).timeline.refetch({
+        ...(scan.cursor ? { direction: "before", cursor: scan.cursor } : { direction: "tail" }),
+        limit: 500,
+        projection: "projected",
+      });
+      const entries = page.entries || [];
+      const moved = !!page.startCursor && page.startCursor.seq !== scan.cursor?.seq;
+      // Rewritten while reading: what follows would not connect to what was read.
+      if (page.reset || page.staleCursor || (scan.epoch !== undefined && page.epoch !== scan.epoch)) {
+        scan.done = true;
+        return false;
+      }
+      const text = JSON.stringify(entries);
+      scan.text += text;
+      scan.epoch = page.epoch;
+      scan.cursor = page.startCursor ?? undefined;
+      scan.done = !page.hasOlder || !entries.length || !moved || ++scan.pages >= MAX_PAGES;
+      if (text.includes(needle)) return true;
+    }
+    return false;
   }
 
   async read(input: { taskId: string; agentId: string; src: string }, paseo: PaseoApi) {
@@ -42,7 +88,7 @@ export class SessionImageService {
     if (!agent || agent.workspaceId !== task.workspaceId)
       throw new Error("Session is unavailable or belongs to a different workspace.");
     // JSON-escaped form is what appears inside the serialized timeline.
-    if (!(await this.transcript(input.agentId, paseo)).includes(JSON.stringify(path).slice(1, -1)))
+    if (!(await this.mentions(input.agentId, JSON.stringify(path).slice(1, -1), paseo)))
       throw new Error("That image is not part of this session.");
     // Screenshots are often temporary files that are gone by the time the timeline is read.
     const real = await realpath(path).catch((e: NodeJS.ErrnoException) => {

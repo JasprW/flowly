@@ -126,7 +126,7 @@ Status: authorized by the user's 2026-10-14 request to redesign the whole Kanban
 - Timeline text carries images as provider placeholders for pasted images (`[Image: source: /abs/path.png]`) and as markdown in agent replies (`![alt](src)`). `extractImages` removes them from the text and renders them under the message: user images right-aligned under the bubble, agent images under the markdown. Thumbnails keep their aspect ratio (bounded), fade in when loaded, and open larger in a sheet.
 - http(s) images load directly. Local paths live on the daemon machine, so the plugin daemon serves them (`sessions.image`) as data URIs, with these limits:
   - the session must belong to the card;
-  - the path must be an image (png/jpg/gif/webp, ≤ 8 MB) referenced in that session's recent timeline — never a general file reader.
+  - the path must be an image (png/jpg/gif/webp, ≤ 8 MB) referenced anywhere in that session's timeline — never a general file reader. The daemon reads back page by page until it finds the reference, because Paseo gives a plugin fewer entries per read than it asks for.
 - Failures show the alt text with the reason.
 - Verified live: a pasted-image placeholder and an agent markdown image rendered in the drawer preview ([screenshot](verification/session-images.png)).
 - Composer data of archived (wrapped-up) cards is pruned automatically.
