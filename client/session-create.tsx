@@ -6,7 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { Task } from "../shared/model";
 import type { ToolPreparation } from "../shared/tools";
 import * as rpc from "../shared/rpc";
-import { createPreparedSession } from "./session";
+import { createPreparedSession, sessionFormContext } from "./session";
 import { Theme, useTheme, Button, Label, Field, Choices, Notice, Actions, message, font, radius, space } from "./ui";
 import { AgentPicker, useAgentChoice } from "./agent-choice";
 import { Pressable } from "react-native";
@@ -125,8 +125,7 @@ function SessionForm({
     await perform(async () => {
       const chosen = chosenModel;
       if (!chosen) throw new Error(t("Choose an available model."));
-      const latestScope = await contextRead({ id: task.id });
-      if (!latestScope.available) throw new Error(latestScope.reason);
+      const context = await sessionFormContext(task.id, { ordinary, retry: !!attempt.current }, contextRead);
       const fingerprint = JSON.stringify([
         provider,
         chosen,
@@ -183,7 +182,7 @@ function SessionForm({
       const options = {
         config: {
           provider: `${provider}/${chosen}`,
-          systemPrompt: preparation?.instructions || latestScope.context,
+          systemPrompt: preparation?.instructions || context,
           ...(chosenMode ? { modeId: chosenMode } : {}),
           ...(choice.chosenThinking ? { thinkingOptionId: choice.chosenThinking } : {}),
         },

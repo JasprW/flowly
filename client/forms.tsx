@@ -617,8 +617,7 @@ function TaskFormBody({
     };
   const allDraftImages = () => snapshotImages([...images.list(), ...promptAttachments.list()]);
   useDraftChanges(draft, !task && draft.status !== "loading", draftFields, draftImages);
-  const contextRead = useRpc(rpc.taskContext),
-    prepare = useRpc(rpc.prepareSession),
+  const prepare = useRpc(rpc.prepareSession),
     paseo = usePaseo();
   const eligible = (resources.data?.workspaces || []).filter((w) =>
     w.repoPaths.includes(project.primaryPath),
@@ -682,7 +681,7 @@ function TaskFormBody({
       if (!startChosen) return onSaved(result.id);
       try {
         const firstImages = promptAttachments.images();
-        const session = await launchKanbanSession({ paseo, contextRead, prepare }, result, {
+        const session = await launchKanbanSession({ paseo, prepare }, result, {
           provider: choice.provider,
           model: choice.chosenModel,
           mode: choice.chosenMode,

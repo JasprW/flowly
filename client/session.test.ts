@@ -2,6 +2,8 @@ import { expect, test, vi } from "vitest";
 import type { PaseoApi } from "@getpaseo/client";
 import {
   createPreparedSession,
+  launchKanbanSession,
+  sessionFormContext,
   sendCardInstruction,
   workspaceSession,
 } from "./session";
@@ -22,6 +24,37 @@ function fixture() {
     },
   };
 }
+test("first Kanban creation skips context, ordinary sessions and retries require fresh scope", async () => {
+  const read = vi.fn(async () => ({ available: true, reason: "", context: "fresh" }));
+  await expect(sessionFormContext("t", { ordinary: false, retry: false }, read)).resolves.toBeUndefined();
+  expect(read).not.toHaveBeenCalled();
+  for (const mode of [{ ordinary: true, retry: false }, { ordinary: false, retry: true }]) {
+    await expect(sessionFormContext("t", mode, read)).resolves.toBe("fresh");
+    expect(read).toHaveBeenLastCalledWith({ id: "t" });
+    read.mockResolvedValueOnce({ available: false, reason: "archived", context: "" });
+    await expect(sessionFormContext("t", mode, read)).rejects.toThrow("archived");
+  }
+});
+
+test("first agent after card creation uses prepared instructions and stops on rejected scope", async () => {
+  const x = fixture();
+  const prepare = vi.fn(async () => ({
+    agentId: "allocated", instructions: "prepared", contextFile: "file", cliPath: "cli", skillPath: "skill",
+  }));
+  const launch = () => launchKanbanSession({ paseo: x.paseo, prepare },
+    { id: "t", title: "Task", workspaceId: "w" },
+    { provider: "codex", model: "model", mode: "", operationId: "op", prompt: "Start" });
+  prepare.mockRejectedValueOnce(new Error("archived"));
+  await expect(launch()).rejects.toThrow("archived");
+  expect(x.refresh).not.toHaveBeenCalled();
+  expect(x.create).not.toHaveBeenCalled();
+  await launch();
+  expect(prepare).toHaveBeenLastCalledWith({ id: "t", operationId: "op" });
+  expect(x.create).toHaveBeenCalledWith(expect.objectContaining({
+    config: expect.objectContaining({ systemPrompt: "prepared" }), prompt: "Start",
+  }));
+});
+
 const options = {
   agentId: "allocated",
   config: { provider: "codex/gpt-6-luna", modeId: "full-access" },

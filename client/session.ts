@@ -5,6 +5,19 @@ import type {
 } from "@getpaseo/client";
 import { t } from "../shared/i18n";
 
+// Preparation checks scope itself. Recovery can return before preparation,
+// and an ordinary session needs the context as its system prompt.
+export async function sessionFormContext(
+  taskId: string,
+  { ordinary, retry }: { ordinary: boolean; retry: boolean },
+  read: (input: { id: string }) => Promise<{ available: boolean; reason: string; context: string }>,
+) {
+  if (!ordinary && !retry) return;
+  const scope = await read({ id: taskId });
+  if (!scope.available) throw new Error(scope.reason);
+  return scope.context;
+}
+
 // A failed transport response can hide a successfully created session.
 export async function createPreparedSession(
   paseo: PaseoApi,
@@ -93,7 +106,6 @@ export async function sendCardInstruction(
 export async function launchKanbanSession(
   deps: {
     paseo: PaseoApi;
-    contextRead: (input: { id: string }) => Promise<{ available: boolean; reason: string; context: string }>;
     prepare: (input: { id: string; operationId: string }) => Promise<{
       agentId: string;
       instructions: string;
@@ -116,8 +128,6 @@ export async function launchKanbanSession(
     operationId: string;
   },
 ) {
-  const scope = await deps.contextRead({ id: task.id });
-  if (!scope.available) throw new Error(scope.reason);
   const preparation = await deps.prepare({ id: task.id, operationId: choice.operationId });
   return createPreparedSession(deps.paseo, task.workspaceId, {
     agentId: preparation.agentId,
