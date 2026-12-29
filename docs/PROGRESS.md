@@ -11,6 +11,8 @@
 - Report: Flowly 1.8.0 exited about a minute after the daemon moved from 0.22.4 to 0.23.0. Since 0.23 an RPC handler's `context.paseo` is closed when the handler returns; the composer's unawaited queue drain used it afterwards and its rejection ended the process.
 - Fix: connections that are kept or used in the background go through `lastingPaseo` (`server.paseo` on 0.23, the given connection on older hosts); a failed drain is logged and the message stays queued. Contract: [PASEO-0.23-SPEC](PASEO-0.23-SPEC.md).
 - Nine regression tests cover the composer, digests, workflow insights, memory review, summary refresh, Rerun, metadata sync and agent tools. No tour, tip or telemetry change (bug fix).
+- Live on Paseo 0.23.0 with the installed plugin (commit 14a6155): the message queued when the process exited was sent, a second round of board, queue, chip, resource and tool reads passed, and the plugin stayed `running`. UNRUN: the board UI in a browser (0.23 asks each device to allow the changed plugin code) and a phone.
+- An independent Haiku session on ff27ecf: typecheck, release tests and the full suite pass (1710 passed, 6 skipped); no RPC path found that uses its own connection after returning.
 
 ## Progress always shows Target (card "progress信息完善") — 2026-12-28
 

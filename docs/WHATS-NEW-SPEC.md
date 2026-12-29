@@ -71,6 +71,18 @@ export const whatsNew: { version: string; items: WhatsNewItem[] }[] = [ /* 新�
 
 版本号写**带上这些变化发布的那个版本**。条目写这个版本里用户可见的新功能和变化，每条一句话；能在设置里开关或调整的给 **Open settings**（落在对应设置页），导览相关的给 **Take the tour**。
 
+### 1.9.0（v1.8.0..v1.9.0，全部更新见 [release-notes/v1.9.0](release-notes/v1.9.0.md)）
+
+| 图标 | 文案 | 按钮 |
+| --- | --- | --- |
+| `Image` | 卡片描述可以放图片：在桌面端粘贴、拖入或选择即可，agent 也能打开查看。 | — |
+| `PlugZap` | Linear issue 现在也能作为卡片输入，与 Jira、Confluence、GitHub、GitLab、Azure DevOps 和 Shortcut 并列。 | Open settings → Connections |
+| `ShieldCheck` | 自动验收只会因严重问题退回工作，遇到只有你能决定的事会告诉你，推理强度也可以自行设置。 | Open settings → Models |
+| `PackageCheck` | 自动收尾只对新安装默认开启，你可以在设置里打开。在卡片里点“取消收尾”即可恢复工作区和会话。 | Open settings → Workflow |
+| `Cpu` | 在 Paseo 0.16 或更高版本上，可以用卡片侧栏的模型按钮切换会话的模型。 | — |
+| `Pencil` | 重命名项目时，Paseo 里的项目名也会一起更新。 | — |
+| `CircleHelp` | 桌面端的欢迎导览和键盘快捷键移到了 设置 → 常规。 | Open settings → General |
+
 ### 1.8.0
 
 | 图标 | 文案 | 按钮 |

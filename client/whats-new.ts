@@ -23,6 +23,34 @@ export interface WhatsNewRelease {
  */
 export const whatsNew: WhatsNewRelease[] = [
   {
+    version: "1.9.0",
+    items: [
+      { icon: "Image", text: msg("Card descriptions can hold images: paste, drop or choose them on desktop, and agents can open them too.") },
+      {
+        icon: "PlugZap",
+        text: msg("Linear issues can now be card inputs, next to Jira, Confluence, GitHub, GitLab, Azure DevOps and Shortcut."),
+        action: { label: msg("Open settings"), to: "settings", section: "connections" },
+      },
+      {
+        icon: "ShieldCheck",
+        text: msg("Auto review sends work back only for serious problems, tells you when only you can settle something, and its reasoning effort is now yours to set."),
+        action: { label: msg("Open settings"), to: "settings", section: "models" },
+      },
+      {
+        icon: "PackageCheck",
+        text: msg("Auto wrap up is on for new installs only; turn it on in Settings. Unwrap in a card brings its workspace and sessions back."),
+        action: { label: msg("Open settings"), to: "settings", section: "workflow" },
+      },
+      { icon: "Cpu", text: msg("On Paseo 0.16 or later, the Model chip in the card sidebar switches a session's model.") },
+      { icon: "Pencil", text: msg("Renaming a project now also renames it in Paseo.") },
+      {
+        icon: "CircleHelp",
+        text: msg("The welcome tour and keyboard shortcuts moved to Settings → General on desktop."),
+        action: { label: msg("Open settings"), to: "settings", section: "general" },
+      },
+    ],
+  },
+  {
     // SEARCH-SPEC §8, GUARDRAILS-SPEC §10, CONNECTORS-SPEC §14.
     version: "1.8.0",
     items: [
