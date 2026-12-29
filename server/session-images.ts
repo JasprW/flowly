@@ -13,13 +13,11 @@ const mime: Record<string, string> = {
   ".webp": "image/webp",
 };
 
-/** How long what was read of a session is reused: opening one asks for all its images at once. */
+/** How long what was read of a session is reused, from its last page: opening one asks for all its images at once. */
 const REUSE_MS = 15_000;
-/** Bound on one search; this is far beyond real sessions. */
-const MAX_PAGES = 200;
 
 type Cursor = { epoch: string; seq: number };
-type Scan = { at: number; text: string; pages: number; epoch?: string; cursor?: Cursor; done: boolean };
+type Scan = { at: number; text: string; epoch?: string; cursor?: Cursor; done: boolean };
 
 /**
  * Serves images referenced by a card session's own transcript (pasted images
@@ -48,7 +46,7 @@ export class SessionImageService {
     const reused = this.scans.get(agentId);
     if (reused && (reused.text.includes(needle) || (await this.readBack(agentId, reused, needle, paseo)))) return true;
     // Nothing reused, or the image is newer than what was read.
-    const scan: Scan = { at: Date.now(), text: "", pages: 0, done: false };
+    const scan: Scan = { at: Date.now(), text: "", done: false };
     this.scans.set(agentId, scan);
     return this.readBack(agentId, scan, needle, paseo);
   }
@@ -62,7 +60,8 @@ export class SessionImageService {
         projection: "projected",
       });
       const entries = page.entries || [];
-      const moved = !!page.startCursor && page.startCursor.seq !== scan.cursor?.seq;
+      // Every page must start earlier than the one before, so the search always ends.
+      const moved = !!page.startCursor && (!scan.cursor || page.startCursor.seq < scan.cursor.seq);
       // Rewritten while reading: what follows would not connect to what was read.
       if (page.reset || page.staleCursor || (scan.epoch !== undefined && page.epoch !== scan.epoch)) {
         scan.done = true;
@@ -72,7 +71,8 @@ export class SessionImageService {
       scan.text += text;
       scan.epoch = page.epoch;
       scan.cursor = page.startCursor ?? undefined;
-      scan.done = !page.hasOlder || !entries.length || !moved || ++scan.pages >= MAX_PAGES;
+      scan.done = !page.hasOlder || !entries.length || !moved;
+      scan.at = Date.now();
       if (text.includes(needle)) return true;
     }
     return false;

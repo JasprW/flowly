@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import type { PaseoApi } from "@getpaseo/client";
 import { mkdtemp, realpath, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -58,7 +58,7 @@ test("an image file that is gone is a plain answer, not a system error", async (
 });
 
 /** A timeline the host serves at most `cap` entries at a time, whatever limit is asked for. */
-function paged(x: Awaited<ReturnType<typeof setup>>, texts: string[], cap: number) {
+function paged(x: Awaited<ReturnType<typeof setup>>, texts: string[], cap: number, onRead = () => {}) {
   let reads = 0;
   const paseo = {
     agents: {
@@ -67,6 +67,7 @@ function paged(x: Awaited<ReturnType<typeof setup>>, texts: string[], cap: numbe
         timeline: {
           refetch: async ({ cursor }: { cursor?: { epoch: string; seq: number } }) => {
             reads++;
+            onRead();
             const end = cursor ? cursor.seq : texts.length;
             const start = Math.max(0, end - cap);
             return { epoch: "e", entries: texts.slice(start, end).map((text) => ({ item: { type: "assistant_message", text } })), startCursor: { epoch: "e", seq: start }, hasOlder: start > 0 };
@@ -87,6 +88,19 @@ test("finds an image far back in a long session, and still refuses one that is n
   expect(long.reads()).toBe(8);
   const y = await setup("");
   await expect(paged(y, filler, 100).read()).rejects.toThrow(/not part of this session/);
+});
+
+test("however long the session is, it is read to its start, and slow reads are still shared", async () => {
+  const x = await setup("");
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    // 251 pages at 200 ms each take far longer than the reuse time.
+    const long = paged(x, [`![shot](${x.png})`, ...Array.from({ length: 250 }, (_, i) => `message ${i}`)], 1, () => vi.advanceTimersByTime(200));
+    await Promise.all([long.read(), long.read(), long.read()]);
+    expect(long.reads()).toBe(251);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("an image added right after the session was read is found", async () => {
