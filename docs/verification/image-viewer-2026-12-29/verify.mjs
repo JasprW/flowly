@@ -198,8 +198,14 @@ try {
   await browser.close().catch(() => {});
   try {
     if (card) {
-      const t = await task(card.id);
-      const gone = t && (await rpc('tasks.delete', { id: t.id, revision: t.revision, archive: true, acknowledgedWarnings: [] }));
+      // A run that failed early may still have its session answering, which blocks the delete.
+      let gone;
+      for (let i = 0; ; i++) {
+        const t = await task(card.id);
+        if (!t) break;
+        try { gone = await rpc('tasks.delete', { id: t.id, revision: t.revision, archive: true, acknowledgedWarnings: [] }); break; }
+        catch (e) { if (i === 30) throw e; await new Promise((done) => setTimeout(done, 2000)); }
+      }
       const left = !!(await task(card.id));
       check('cleanup', !left, `${JSON.stringify(gone?.archived)} card left: ${left} ${card.id} ${card.workspaceId}`);
     }
