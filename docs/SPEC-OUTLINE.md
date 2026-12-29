@@ -1,5 +1,7 @@
 # Paseo Kanban Plugin：Spec 大纲与路线图
 
+2026-12-29 全屏看图层（已实现）：卡片描述图片、会话图片、图片类产物共用一个无边框的看图层，支持滚轮、双指、双击、按钮缩放和拖动，取代弹框。[IMAGE-VIEWER-SPEC](IMAGE-VIEWER-SPEC.md)。
+
 2026-12-29 Paseo 0.23 连接作用域（已实现）：RPC 的 `context.paseo` 在 handler 返回后关闭；要保存或后台使用的连接改用 `server.paseo`，旧宿主沿用原连接。[PASEO-0.23-SPEC](PASEO-0.23-SPEC.md)。
 
 2026-11-16 新建任务 / 新建会话草稿（已实现，分支 fix/form-drafts）：关闭、取消、Esc、返回都保留草稿，重开恢复文字、选择和已读入图片；任务草稿按项目、会话草稿按卡片、普通入口与 idea/insight/follow-up 预填来源分开。草稿存在 daemon（`form-drafts.json` + `form-draft-images/`），旧 revision 被拒，加载失败不保存，保存失败留在表单并提供“关闭但不保存”；创建成功即清空，任务草稿保存 operationId，重试不会建第二张卡。[FORM-DRAFTS-SPEC](FORM-DRAFTS-SPEC.md)。

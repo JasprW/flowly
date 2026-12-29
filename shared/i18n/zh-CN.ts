@@ -1476,6 +1476,8 @@ const catalog: Catalog = {
   "Back from session, then close sidebar, then leave a project page": "退出会话，再关闭侧栏，再离开项目页面",
   "Previous image": "上一张",
   "Next image": "下一张",
+  "Zoom in": "放大",
+  "Zoom out": "缩小",
   "At most {cardImageLimit} images per card.": "每张卡片最多 {cardImageLimit} 张图片。",
   "Cards can hold images: paste or drop them into the description in Edit task. Agents see them as part of the description.": "卡片可以带图片：在“编辑任务”里把图片粘贴或拖到描述中。智能体会把它们当作描述的一部分。",
   "Images in descriptions": "描述中的图片",

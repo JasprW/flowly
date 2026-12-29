@@ -1,6 +1,7 @@
 import { msg } from "./i18n";
 import type { Artifact, ArtifactRole } from "./model";
 import { itemLabel, itemTypeOf } from "./connectors";
+import { imageExt } from "./images";
 
 /** Card artifacts: pure helpers shared by daemon, tools and client (CARD-ARTIFACTS-SPEC). */
 
@@ -83,4 +84,9 @@ export function artifactContextLines(list: readonly Artifact[], limit = 10, unre
       ...(own.length > limit ? [`- …and ${own.length - limit} more`] : []),
     ];
   });
+}
+
+/** Where a file artifact opens: what the daemon read (`type`) decides, the file name only until that is known. */
+export function previewSurface(target: string, type?: string): "viewer" | "sheet" {
+  return (type ? type === "image" : imageExt.test(target)) ? "viewer" : "sheet";
 }

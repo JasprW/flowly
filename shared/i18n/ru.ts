@@ -1476,6 +1476,8 @@ const catalog: Catalog = {
   "Back from session, then close sidebar, then leave a project page": "Назад из сессии, затем закрыть боковую панель, затем выйти со страницы проекта",
   "Previous image": "Предыдущее изображение",
   "Next image": "Следующее изображение",
+  "Zoom in": "Увеличить",
+  "Zoom out": "Уменьшить",
   "At most {cardImageLimit} images per card.": "Не больше {cardImageLimit} изображений на карточку.",
   "Cards can hold images: paste or drop them into the description in Edit task. Agents see them as part of the description.": "В карточки можно добавлять изображения: вставьте или перетащите их в описание в окне «Изменить задачу». Агенты видят их как часть описания.",
   "Images in descriptions": "Изображения в описаниях",

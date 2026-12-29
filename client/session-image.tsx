@@ -5,8 +5,8 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 import * as rpc from "../shared/rpc";
 import { localImagePath, type ImageRef } from "../shared/images";
-import { Modal } from "./modal";
-import { Label, Theme, font, message, noFocusRing, radius, useTheme } from "./ui";
+import { ImageViewer } from "./image-viewer";
+import { Label, font, message, noFocusRing, radius, useTheme } from "./ui";
 import { motionDuration, useMotionValue } from "./motion";
 import { t } from "../shared/i18n";
 
@@ -27,8 +27,7 @@ export function SessionImage({
   /** Upper bound; small images keep their natural width (never upscaled). */
   maxWidth?: number;
 }) {
-  const theme = useTheme();
-  const { colors } = theme;
+  const { colors } = useTheme();
   const read = useRpc(rpc.sessionImage);
   const local = localImagePath(image.src);
   const served = useQuery({
@@ -114,20 +113,7 @@ export function SessionImage({
           )}
         </View>
       </Pressable>
-      <Modal open={open} title={image.alt || t("Image")} onOpenChange={(next) => !next && setOpen(false)}>
-        <Modal.Content>
-          <Theme.Provider value={theme}>
-            {uri && (
-              <Image
-                source={{ uri }}
-                resizeMode="contain"
-                accessibilityLabel={image.alt}
-                style={{ width: "100%", aspectRatio: ratio, maxHeight: 640 }}
-              />
-            )}
-          </Theme.Provider>
-        </Modal.Content>
-      </Modal>
+      <ImageViewer open={open} uri={uri} label={image.alt || t("Image")} onClose={() => setOpen(false)} />
     </>
   );
 }

@@ -5,10 +5,9 @@ import { useToast } from "@getpaseo/plugin/client/react-native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as rpc from "../shared/rpc";
 import type { CardImage } from "../shared/model";
-import { Modal } from "./modal";
-import { Button, IconButton, Label, Notice, Theme, font, message, noFocusRing, radius, space, useTheme } from "./ui";
+import { ImageViewer } from "./image-viewer";
+import { message, noFocusRing, radius, space, useTheme } from "./ui";
 import { invalidateCardViews } from "./card-detail-query";
-import { t } from "../shared/i18n";
 
 /** Thumbnail edge in the sidebar (CARD-IMAGES-SPEC §4.1). */
 export const cardThumbSize = 64;
@@ -80,17 +79,15 @@ export const CardImageRow = memo(function CardImageRow({
       {images.map((image) => (
         <Thumb key={image.id} taskId={taskId} image={image} visible={visible} onOpen={setOpen} />
       ))}
-      {current && (
-        <CardImageViewer
-          taskId={taskId}
-          revision={revision}
-          images={images}
-          image={current}
-          disabled={disabled}
-          onShow={setOpen}
-          onClose={() => setOpen(null)}
-        />
-      )}
+      <CardImageViewer
+        taskId={taskId}
+        revision={revision}
+        images={images}
+        image={current}
+        disabled={disabled}
+        onShow={setOpen}
+        onClose={() => setOpen(null)}
+      />
     </View>
   );
 });
@@ -107,62 +104,44 @@ function CardImageViewer({
   taskId: string;
   revision: number;
   images: readonly CardImage[];
-  image: CardImage;
+  /** The image on show; none while the viewer is closed. */
+  image: CardImage | undefined;
   disabled?: boolean;
   onShow(id: string): void;
   onClose(): void;
 }) {
-  const theme = useTheme();
   const toast = useToast();
   const client = useQueryClient();
   const remove = useRpc(rpc.removeCardImage);
   const [pending, setPending] = useState(false);
-  const full = useCardImage(taskId, image.id, "full", true);
-  const index = images.findIndex((i) => i.id === image.id);
+  const full = useCardImage(taskId, image?.id ?? "", "full", !!image);
+  const index = images.findIndex((i) => i.id === image?.id);
   const step = (by: number) => onShow(images[(index + by + images.length) % images.length].id);
   const drop = async () => {
+    if (!image) return;
     setPending(true);
     try {
       await remove({ taskId, expectedRevision: revision, id: image.id });
       client.removeQueries({ queryKey: ["flowly", "card-image", taskId, image.id] });
       await invalidateCardViews(client);
-      onClose();
     } catch (e) {
       toast.error(message(e));
     } finally {
+      // Also after a failure: the toast would sit under the viewer.
+      onClose();
       setPending(false);
     }
   };
   return (
-    <Modal open title={image.name} onOpenChange={(next) => !next && onClose()}>
-      <Modal.Content>
-        <Theme.Provider value={theme}>
-          <View style={{ gap: space[3] }}>
-            {full.error ? (
-              <Notice tone="warning">{message(full.error)}</Notice>
-            ) : full.data ? (
-              <Image source={{ uri: full.data.dataUri }} resizeMode="contain" accessibilityLabel={image.name} style={{ width: "100%", height: 480 }} />
-            ) : (
-              <View style={{ height: 480, alignItems: "center", justifyContent: "center" }}>
-                <Label muted>{t("Loading…")}</Label>
-              </View>
-            )}
-            <View style={{ flexDirection: "row", alignItems: "center", gap: space[2] }}>
-              {images.length > 1 && (
-                <>
-                  <IconButton icon="ChevronLeft" label={t("Previous image")} onPress={() => step(-1)} />
-                  <Label muted size={font.sm}>{`${index + 1} / ${images.length}`}</Label>
-                  <IconButton icon="ChevronRight" label={t("Next image")} onPress={() => step(1)} />
-                </>
-              )}
-              <View style={{ flex: 1 }} />
-              <Button quiet icon="Trash2" disabled={disabled || pending} onPress={() => void drop()}>
-                {t("Remove")}
-              </Button>
-            </View>
-          </View>
-        </Theme.Provider>
-      </Modal.Content>
-    </Modal>
+    <ImageViewer
+      open={!!image}
+      uri={full.data?.dataUri}
+      label={image?.name ?? ""}
+      error={full.error ? message(full.error) : undefined}
+      pages={images.length > 1 ? { index, count: images.length, onStep: step } : undefined}
+      onRemove={disabled ? undefined : () => void drop()}
+      removeDisabled={pending}
+      onClose={onClose}
+    />
   );
 }

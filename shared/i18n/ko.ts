@@ -1476,6 +1476,8 @@ const catalog: Catalog = {
   "Back from session, then close sidebar, then leave a project page": "세션에서 돌아가기, 사이드바 닫기, 프로젝트 페이지 나가기 순",
   "Previous image": "이전 이미지",
   "Next image": "다음 이미지",
+  "Zoom in": "확대",
+  "Zoom out": "축소",
   "At most {cardImageLimit} images per card.": "카드당 이미지는 최대 {cardImageLimit}개입니다.",
   "Cards can hold images: paste or drop them into the description in Edit task. Agents see them as part of the description.": "카드에 이미지를 넣을 수 있습니다. 작업 편집에서 설명란에 이미지를 붙여넣거나 끌어다 놓으세요. 에이전트는 설명의 일부로 이미지를 봅니다.",
   "Images in descriptions": "설명 속 이미지",

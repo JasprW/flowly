@@ -1,0 +1,30 @@
+PASS opens fitted {"x":100,"y":0,"width":1500,"height":1000}
+PASS wheel zooms at the pointer {"x":-354.4088134765625,"y":-246.6356201171875,"width":2733.1783447265625,"height":1822.1187744140625}
+PASS drag moves by the pointer {"x":-454.4088134765625,"y":-306.6356201171875,"width":2733.1783447265625,"height":1822.1187744140625}
+PASS drag stops at the image edge {"x":0,"y":-0.00006103515625,"width":2733.17822265625,"height":1822.1187133789062}
+PASS double click returns to fit
+PASS double click zooms in
+PASS zoom buttons
+PASS next image, small stays at its size
+PASS arrow key pages
+PASS Esc closes
+PASS Esc kept the card open
+PASS backdrop closes
+PASS Close button closes
+PASS two-finger pinch doubles 1500 -> 3000
+PASS pinch did not close
+PASS Esc closes after pinch
+PASS Remove closes
+PASS Remove removed the image
+PASS image artifact uses the viewer
+PASS artifact closes
+PASS extensionless link to a PNG uses the viewer
+PASS link viewer closes
+PASS folder named .png lists its entries
+PASS folder is not in the viewer
+PASS session image uses the viewer
+PASS session image closes
+PASS compact window fits the width {"x":0,"y":296.6666259765625,"width":400,"height":266.66668701171875}
+PASS page errors
+PASS cleanup {"sessions":1,"workspace":true} card left: false 7e70cc5b-ac30-4636-97f7-89eb10db26e0 wks_8884e572a87f99d3
+ALL PASSED

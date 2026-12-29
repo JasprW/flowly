@@ -1,12 +1,13 @@
 import { memo, useContext, useEffect, useMemo, useState } from "react";
-import { Image, Pressable, View } from "react-native";
+import { Pressable, View } from "react-native";
 import { Icon, useToast } from "@getpaseo/plugin/client/react-native";
 import { openExternalUrl, useRpc } from "@getpaseo/plugin/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as rpc from "../shared/rpc";
 import type { Artifact, ArtifactRole, Task } from "../shared/model";
-import { artifactGroups, artifactsOf, baseName } from "../shared/artifacts";
-import { Modal } from "./modal";
+import { artifactGroups, artifactsOf, baseName, previewSurface } from "../shared/artifacts";
+import { MODAL_CLOSE_MS, Modal } from "./modal";
+import { ImageViewer } from "./image-viewer";
 import { IdeaRow, useExitList } from "./task-ideas";
 import { useTaskDetail, invalidateCardViews } from "./card-detail-query";
 import { SessionMarkdown } from "./session-content";
@@ -184,12 +185,8 @@ export function TaskArtifacts({ task, active, disabled, section }: { task: Task;
       })}
     </Section>
       {editing && <ArtifactForm task={task} artifact={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
-      {previewing &&
-        (previewing.external ? (
-          <ExternalPreview artifact={previewing} onClose={() => setPreviewing(null)} />
-        ) : (
-          <ArtifactPreview artifact={previewing} onClose={() => setPreviewing(null)} />
-        ))}
+      {previewing?.external && <ExternalPreview artifact={previewing} onClose={() => setPreviewing(null)} />}
+      <FilePreview artifact={previewing && !previewing.external ? previewing : null} onClose={() => setPreviewing(null)} />
       {linking && (
         <LinkExternal
           taskId={task.id}
@@ -331,8 +328,53 @@ function ArtifactForm({ task, artifact, onClose }: { task: Task; artifact: Artif
   );
 }
 
+/** One read per opening; the content is dropped on close. */
+function useArtifactPreview(artifact: Artifact | null) {
+  const read = useRpc(rpc.previewArtifact);
+  return useQuery({
+    queryKey: ["flowly", "artifact-preview", artifact?.id, artifact?.updatedAt],
+    queryFn: () => read({ id: artifact!.id }),
+    enabled: !!artifact,
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+  });
+}
+
+/**
+ * Images open in the full-screen viewer (IMAGE-VIEWER-SPEC), everything else in the preview sheet. What the daemon
+ * read decides; until then the file name picks where "Loading…" shows. A wrong guess (a folder named x.png, a link
+ * without an extension) closes first: a Modal opening in the frame another closes freezes Paseo.
+ */
+function FilePreview({ artifact, onClose }: { artifact: Artifact | null; onClose(): void }) {
+  const preview = useArtifactPreview(artifact);
+  const { data, error } = preview;
+  const guess = previewSurface(artifact?.target ?? "");
+  const surface = previewSurface(artifact?.target ?? "", data?.type);
+  const wrong = !!artifact && surface !== guess;
+  const [switched, setSwitched] = useState(false);
+  useEffect(() => {
+    if (!wrong) return setSwitched(false);
+    const timer = setTimeout(() => setSwitched(true), MODAL_CLOSE_MS);
+    return () => clearTimeout(timer);
+  }, [wrong]);
+  const open = !!artifact && (!wrong || switched);
+  return (
+    <>
+      <ImageViewer
+        open={open && surface === "viewer"}
+        uri={data?.type === "image" ? data.dataUri : undefined}
+        label={artifact?.title ?? ""}
+        error={error ? message(error) : undefined}
+        onClose={onClose}
+      />
+      {open && surface === "sheet" && <ArtifactPreview artifact={artifact} preview={preview} onClose={onClose} />}
+    </>
+  );
+}
+
 /** Read-only view of a file artifact (CARD-ARTIFACTS-SPEC §6.2), loaded once per opening. */
-function ArtifactPreview({ artifact, onClose }: { artifact: Artifact; onClose(): void }) {
+function ArtifactPreview({ artifact, preview, onClose }: { artifact: Artifact; preview: ReturnType<typeof useArtifactPreview>; onClose(): void }) {
   const theme = useTheme();
   const fileLinks = useContext(FileLinkContext);
   const scopedLinks: FileLinkScope | null = fileLinks && {
@@ -343,14 +385,6 @@ function ArtifactPreview({ artifact, onClose }: { artifact: Artifact; onClose():
       return true;
     },
   };
-  const read = useRpc(rpc.previewArtifact);
-  const preview = useQuery({
-    queryKey: ["flowly", "artifact-preview", artifact.id, artifact.updatedAt],
-    queryFn: () => read({ id: artifact.id }),
-    staleTime: 0,
-    gcTime: 0,
-    retry: false,
-  });
   const data = preview.data;
   return (
     <Modal open title={artifact.title} onOpenChange={(open) => !open && onClose()}>
@@ -363,8 +397,6 @@ function ArtifactPreview({ artifact, onClose }: { artifact: Artifact; onClose():
               <Label muted>{t("Loading…")}</Label>
             ) : preview.error ? (
               <Notice tone="warning">{message(preview.error)}</Notice>
-            ) : data?.type === "image" ? (
-              <Image source={{ uri: data.dataUri }} resizeMode="contain" accessibilityLabel={artifact.title} style={{ width: "100%", height: 480 }} />
             ) : data?.type === "text" ? (
               // The host modal body is the only scroll view: a nested one fights it for the pan on phones.
               data.markdown ? (
@@ -387,7 +419,7 @@ function ArtifactPreview({ artifact, onClose }: { artifact: Artifact; onClose():
               </View>
             ) : (
               <Label muted size={font.sm}>
-                {t("No preview for this file ({size}). Open it from the workspace.", { size: formatSize(data?.size ?? 0) })}
+                {t("No preview for this file ({size}). Open it from the workspace.", { size: formatSize(data?.type === "unsupported" ? data.size : 0) })}
               </Label>
             )}
           </View>
