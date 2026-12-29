@@ -162,3 +162,15 @@ export async function agentFixture(
     workspace: () => workspace!,
   };
 }
+
+/** A handler's connection on Paseo 0.23: every use after `end()` (the handler returned) throws, as the host's does. */
+export function callScope<T extends object>(api: T) {
+  let ended = false;
+  const paseo = new Proxy(api, {
+    get(target, key) {
+      if (ended) throw Object.assign(new Error("Caller-scoped context.paseo cannot be used after its handler returned."), { name: "DaemonConnectionError" });
+      return Reflect.get(target, key, target);
+    },
+  });
+  return { paseo, end: () => void (ended = true) };
+}

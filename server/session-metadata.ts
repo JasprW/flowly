@@ -1,4 +1,5 @@
 import type { PaseoAgent, PaseoApi, PaseoWorkspace } from "@getpaseo/client";
+import { lastingPaseo } from "./host-paseo";
 import { logFailure } from "./error-report";
 import { hostSupports, withHostFeature } from "./host-support";
 import { metadataAgentId, metadataSession, metadataTaskId } from "../shared/session-metadata";
@@ -53,7 +54,7 @@ export class SessionMetadataSync {
 
   /** The connection later passes use (every handler has one; the daemon has none of its own). */
   attach(paseo: Paseo) {
-    this.paseo = paseo;
+    this.paseo = lastingPaseo(paseo);
   }
 
   /** A prepared session now exists in Paseo: retry it even if a prepare-time pass found it missing. */
@@ -111,7 +112,8 @@ export class SessionMetadataSync {
   }
 
   /** One pass at a time; ordinary reads join it, while changed() queues one fresh binding pass. */
-  sync(paseo: Paseo, managed: readonly Managed[], workspaces?: readonly Bound[]) {
+  sync(caller: Paseo, managed: readonly Managed[], workspaces?: readonly Bound[]) {
+    const paseo = lastingPaseo(caller);
     this.paseo = paseo;
     if (this.running || hostSupports(METADATA_FEATURE) === false) return this.running ?? Promise.resolve();
     if (this.now() - this.skippedAt >= this.recheckMs) this.skipped = new Set();

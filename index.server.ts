@@ -4,6 +4,7 @@ import type { PaseoApi } from "@getpaseo/client";
 import { BoardStore, columnOrder } from "./server/store";
 import { BoardService, dataDirectory, migrateLegacyPluginData, paseoHome } from "./server/service";
 import { readPaseoVersion } from "./server/paseo-version";
+import { lastingPaseo, setHostPaseo } from "./server/host-paseo";
 import { SessionMetadataSync, workspaceBindings } from "./server/session-metadata";
 import { ChangeFeed } from "./server/change-feed";
 import { NativeDirectoryPicker, detectNativePicker, listDirectories } from "./server/directories";
@@ -71,6 +72,8 @@ import { logFailure, reportError, reportRpcErrors, setErrorSink } from "./server
 
 export default function contribute(host: PluginServerContext) {
   const server = reportRpcErrors(host);
+  // Paseo 0.23+; the pinned 0.16 types do not have it yet (PASEO-0.23-SPEC).
+  setHostPaseo((host as { paseo?: PaseoApi }).paseo);
   server.registerSettings(boardViewSettings);
   const languagePrefs = server.registerSettings(languageSettings);
   const aiLanguagePrefs = server.registerSettings(aiLanguageSettings);
@@ -479,7 +482,8 @@ export default function contribute(host: PluginServerContext) {
   const finished = (status: string | undefined) => status === "done" || status === "cancelled";
   // Moving a card back out of Done/Cancelled restores the workspace its
   // wrap-up archived (WORKSPACE-RESTORE-SPEC), also in the background.
-  const afterStatus = (previous: string | undefined, task: { id: string; status: string }, paseo: PaseoApi) => {
+  const afterStatus = (previous: string | undefined, task: { id: string; status: string }, caller: PaseoApi) => {
+    const paseo = lastingPaseo(caller);
     if (finished(previous) && !finished(task.status)) {
       void restores.restoreAfterReopen(task.id).catch((e) =>
         logFailure("Kanban workspace restore failed:", e),
@@ -520,7 +524,7 @@ export default function contribute(host: PluginServerContext) {
     const project = await service.updateProject(input);
     // Included again: read its last week once, like turning the switch on (§3.3).
     if (before?.workflowInsights === false && project.workflowInsights !== false && (await workflowValues()).enabled)
-      void workflow.backfill(project.id, paseo).catch(() => undefined);
+      void workflow.backfill(project.id, lastingPaseo(paseo)).catch(() => undefined);
     // Auto review switched on: the check commands join as observing (GUARDRAILS-SPEC §4.5).
     if (!before?.autoReview?.enabled && project.autoReview?.enabled) detectCommands(project.id);
     return project;

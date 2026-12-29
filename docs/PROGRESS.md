@@ -6,6 +6,12 @@
 
 # Implementation progress
 
+## Plugin process exit on Paseo 0.23 — 2026-12-29
+
+- Report: Flowly 1.8.0 exited about a minute after the daemon moved from 0.22.4 to 0.23.0. Since 0.23 an RPC handler's `context.paseo` is closed when the handler returns; the composer's unawaited queue drain used it afterwards and its rejection ended the process.
+- Fix: connections that are kept or used in the background go through `lastingPaseo` (`server.paseo` on 0.23, the given connection on older hosts); a failed drain is logged and the message stays queued. Contract: [PASEO-0.23-SPEC](PASEO-0.23-SPEC.md).
+- Nine regression tests cover the composer, digests, workflow insights, memory review, summary refresh, Rerun, metadata sync and agent tools. No tour, tip or telemetry change (bug fix).
+
 ## Progress always shows Target (card "progress信息完善") — 2026-12-28
 
 - User decision: the drawer's Progress shows the summary's Target on every card. Replaces the 2026-10-19 rule that hid it when the card has acceptance criteria. A separate Background field was considered and declined. Contracts: [WORKPAD-SPEC](WORKPAD-SPEC.md) §6.2, [TASK-SUMMARY-SPEC](TASK-SUMMARY-SPEC.md) §7, [DRAWER-SPEC](DRAWER-SPEC.md) "Focus from search" 7.

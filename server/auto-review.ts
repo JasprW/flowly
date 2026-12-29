@@ -7,6 +7,7 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { cardImagePath } from "./card-images";
 import { promisify } from "node:util";
 import type { PaseoApi } from "@getpaseo/client";
+import { lastingPaseo } from "./host-paseo";
 import { laneEnabled, laneProblem } from "../shared/lanes";
 import {
   autoReviewLimits,
@@ -950,7 +951,7 @@ export class AutoReviewService {
     });
     void this.enqueue(delivery.projectId, taskId, async () => {
       try {
-        await this.review(delivery, true, paseo, undefined, waitId);
+        await this.review(delivery, true, lastingPaseo(paseo), undefined, waitId);
       } finally {
         await this.clearWaiting(taskId, waitId);
       }

@@ -1,4 +1,6 @@
 import { afterEach, expect, test } from "vitest";
+import { setHostPaseo } from "./host-paseo";
+import { callScope } from "./agent-fixture";
 import type { PaseoApi } from "@getpaseo/client";
 import { mkdtemp, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -475,4 +477,26 @@ test("a rework turn of a card that does not learn (Guardrails off) is summarized
   expect(x.created[0].prompt).not.toContain("Guardrails (what this project already checks");
   expect(learned).toEqual([]);
   expect((await x.store.latest("t"))?.state).toBe("s");
+});
+
+test("a manual refresh summarizes after the handler's connection closed (Paseo 0.23)", async () => {
+  const x = await setup();
+  (x.paseo.agents as unknown as { ref: unknown }).ref = (id: string) => ({
+    refresh: async () => ({ agent: { id, archivedAt: null } }),
+    timeline: {
+      refetch: async () => ({ entries: [{ item: { type: "user_message", text: "ask" }, timestamp: "2026-02-02" }] }),
+      append: async (row: unknown) => void x.appended.push({ agentId: id, row }),
+    },
+  });
+  setHostPaseo(x.paseo);
+  try {
+    x.replies.push({ text: x.json("refreshed") });
+    const scope = callScope(x.paseo);
+    await x.service.refresh("t", ["a"], scope.paseo);
+    scope.end();
+    await x.service.idle();
+    expect((await x.store.latest("t"))?.agentIds).toEqual(["a"]);
+  } finally {
+    setHostPaseo(null);
+  }
 });

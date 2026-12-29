@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "vitest";
+import { setHostPaseo } from "./host-paseo";
+import { callScope } from "./agent-fixture";
 import type { PaseoApi } from "@getpaseo/client";
 import { mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -660,4 +662,23 @@ test("catch-up learning: with card summaries off, one Summary-model call over th
   x.service.run("p", x.paseo, true);
   await settle(x.service);
   expect(x.created).toHaveLength(4);
+});
+
+test("a requested run and later backfills work after the handler's connection closed (Paseo 0.23)", async () => {
+  const x = await setup();
+  setHostPaseo(x.paseo);
+  try {
+    await x.log.append("p", records(6, 3));
+    const scope = callScope(x.paseo);
+    x.service.run("p", scope.paseo, true);
+    scope.end();
+    await settle(x.service);
+    expect((await x.service.view("p")).lastRun).toMatchObject({ status: "ok" });
+    // The connection kept by attach() serves the switch's backfill.
+    x.service.requestBackfillAll();
+    await settle(x.service);
+    expect(x.refetched.length).toBeGreaterThan(0);
+  } finally {
+    setHostPaseo(null);
+  }
 });

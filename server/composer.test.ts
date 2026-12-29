@@ -1,4 +1,6 @@
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
+import { setHostPaseo } from "./host-paseo";
+import { callScope } from "./agent-fixture";
 import type { PaseoApi } from "@getpaseo/client";
 import { mkdtemp, realpath, rm, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -118,4 +120,53 @@ test("queued images are kept as daemon files, sent with their message, then dele
   const other = await x.service.push({ taskId: "t", agentId: "a", text: "x", images: [png] }, x.paseo);
   await x.service.remove({ agentId: "a", id: other.id });
   await expect(readFile(join(dir, `${other.id}-0.png`))).rejects.toThrow();
+});
+
+test("a queued message is sent after the handler's connection closed (Paseo 0.23)", async () => {
+  const x = await setup("idle");
+  setHostPaseo(x.paseo);
+  try {
+    const push = callScope(x.paseo);
+    await x.service.push({ taskId: "t", agentId: "a", text: "one" }, push.paseo);
+    push.end();
+    await x.service.idle();
+    expect(x.sent.map((s) => s.text)).toEqual(["one"]);
+    x.agent.status = "running";
+    await x.service.push({ taskId: "t", agentId: "a", text: "two" }, x.paseo);
+    await x.service.idle();
+    x.agent.status = "idle";
+    x.tick(60_000);
+    const read = callScope(x.paseo);
+    const all = x.service.drainAll(read.paseo);
+    read.end();
+    await all;
+    await x.service.idle();
+    expect(x.sent.map((s) => s.text)).toEqual(["one", "two"]);
+  } finally {
+    setHostPaseo(null);
+  }
+});
+
+test("a failed background drain keeps the message and never becomes an unhandled rejection", async () => {
+  const x = await setup("idle");
+  const unhandled: unknown[] = [];
+  const seen = (e: unknown) => void unhandled.push(e);
+  process.on("unhandledRejection", seen);
+  const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    // No long-lived connection here: the drain meets the closed one, as it did on Paseo 0.23.
+    const scope = callScope(x.paseo);
+    await x.service.push({ taskId: "t", agentId: "a", text: "keep me" }, scope.paseo);
+    scope.end();
+    await x.service.idle();
+    await x.service.drainAll(scope.paseo);
+    await x.service.idle();
+    await new Promise((r) => setImmediate(r));
+    expect(unhandled).toEqual([]);
+    expect(errors).toHaveBeenCalled();
+    expect((await x.service.read()).sessions.a!.queue.map((m) => m.text)).toEqual(["keep me"]);
+  } finally {
+    process.off("unhandledRejection", seen);
+    errors.mockRestore();
+  }
 });

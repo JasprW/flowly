@@ -3,6 +3,7 @@ import { createHidden } from "./background-agent";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { PaseoApi } from "@getpaseo/client";
+import { lastingPaseo } from "./host-paseo";
 import type { LocaleCode } from "../shared/i18n";
 import type { Board, Project, Task } from "../shared/model";
 import { SUMMARIZER_LABELS, readOnlyConfig, summaryModelsOf, type SummarySettings } from "../shared/summary";
@@ -158,7 +159,7 @@ export class MemoryService {
     return this.jobs.idle();
   }
   attach(paseo: PaseoApi) {
-    this.paseo = paseo;
+    this.paseo = lastingPaseo(paseo);
   }
   private iso() {
     return new Date(this.now()).toISOString();
@@ -381,7 +382,7 @@ export class MemoryService {
         await Promise.race([this.summarySettled(taskId), sleep(RETRO_SUMMARY_WAIT_MS)]);
         const now = (await this.board.read()).tasks.find((t) => t.id === taskId);
         if (now?.status !== "done") return;
-        await this.review(taskId, paseo, false);
+        await this.review(taskId, lastingPaseo(paseo), false);
       } finally {
         this.setRunning(taskId, false);
       }
@@ -398,7 +399,7 @@ export class MemoryService {
     if (task.status !== "done" && task.status !== "cancelled") throw new Error("Only finished cards are reviewed for memories.");
     this.setRunning(taskId, true);
     this.jobs.track(
-      this.review(taskId, paseo, true)
+      this.review(taskId, lastingPaseo(paseo), true)
         .catch(logError("review"))
         .finally(() => this.setRunning(taskId, false)),
     );

@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { BackgroundJobs } from "./background-jobs";
 import type { PaseoApi } from "@getpaseo/client";
+import { lastingPaseo } from "./host-paseo";
+import { logFailure } from "./error-report";
 import type { BoardStore } from "./store";
 import { composerStateSchema, type ComposerState, type OutgoingImage } from "../shared/composer";
 
@@ -158,7 +160,7 @@ export class ComposerService {
       throw error;
     }
     // The turn may already have ended between the client's check and now.
-    this.jobs.track(this.drain(input.agentId, paseo));
+    this.drainLater(input.agentId, paseo);
     return item;
   }
 
@@ -243,6 +245,11 @@ export class ComposerService {
     }
   }
 
+  /** A drain nobody awaits: it outlives the RPC, and its failure must not end the plugin process (the message stays queued). */
+  private drainLater(agentId: string, paseo: PaseoApi) {
+    this.jobs.track(this.drain(agentId, lastingPaseo(paseo)).catch((e) => logFailure("Flowly queued message not sent:", e, agentId)));
+  }
+
   async drainAll(paseo: PaseoApi) {
     // Drafts/queues of wrapped-up (archived) or deleted cards are dropped.
     const board = await this.board.read();
@@ -262,6 +269,6 @@ export class ComposerService {
     }
     const state = await this.store.read();
     for (const [agentId, entry] of Object.entries(state.sessions))
-      if (entry.queue.length) this.jobs.track(this.drain(agentId, paseo));
+      if (entry.queue.length) this.drainLater(agentId, paseo);
   }
 }
