@@ -16,7 +16,7 @@
 ## Full-screen image viewer with zoom (card "图片预览优化") — 2026-12-29
 
 - User request: image previews no longer sit in a modal box, and can be zoomed. Description images, session images and image artifacts share `client/image-viewer.tsx`. Contract: [IMAGE-VIEWER-SPEC](IMAGE-VIEWER-SPEC.md).
-- Checks: typecheck and the full suite pass (1718 passed, 6 skipped). Paseo web client on the Tinylink project, 1700 px and 400 px wide: 28 of 28 checks pass, covering all three entry points, wheel, double click, buttons, drag limits, paging, removal, every way to close, and a two-finger pinch through the browser's touch input ([evidence](verification/image-viewer-2026-12-29/)); fixtures removed.
+- Checks: typecheck and the full suite pass (1721 passed, 6 skipped). Paseo web client on the Tinylink project, 1700 px and 400 px wide: 29 of 29 checks pass, covering all three entry points, wheel, double click, buttons, drag limits, paging, removal, every way to close, and a two-finger pinch through the browser's touch input ([evidence](verification/image-viewer-2026-12-29/)); fixtures removed.
 - Auto review round 1: artifacts were routed by file extension, so an extensionless link to a PNG lost its image and a folder named `x.png` lost its listing. The type the daemon returns decides now (`previewSurface`); both cases are in the live check.
 - UNRUN: a physical phone (none was connected), including pinch, double tap and Android Back there; the desktop app's trackpad pinch.
 - Known limit: in a browser a trackpad pinch also zooms the page; stopping it needs a DOM wheel listener, which the client rules do not allow.

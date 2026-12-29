@@ -4,6 +4,15 @@ export type Point = { x: number; y: number };
 /** `scale` is relative to the image's own size; `x`/`y` move its centre. */
 export type Zoom = Point & { scale: number };
 
+const maxLayoutEdge = 4096;
+/**
+ * The part of its own size an image is laid out at. iOS decodes at layout size, so the layout holds the detail
+ * zooming shows; very large images are capped. Zoom always counts from the image's own size.
+ */
+export function layoutScale(image: Size) {
+  return Math.min(1, maxLayoutEdge / Math.max(image.width, image.height));
+}
+
 /** The whole image in view; small images are never upscaled. */
 export function fitScale(image: Size, view: Size) {
   return Math.min(1, view.width / image.width, view.height / image.height);

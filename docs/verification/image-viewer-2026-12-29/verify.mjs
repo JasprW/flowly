@@ -1,7 +1,7 @@
 // Live check of the full-screen image viewer (IMAGE-VIEWER-SPEC §6) on Tinylink. Usage: node verify.mjs
 // Creates one card, one Haiku session and one PNG in the Tinylink directory; removes all three at the end.
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rm, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { DaemonClient } from '@getpaseo/client/internal/daemon-client';
 import { createPaseoApi } from '@getpaseo/client';
@@ -11,7 +11,6 @@ import { launch, open, openCard, shot } from '../../promo/shot-lib.mjs';
 const out = new URL('./', import.meta.url).pathname;
 const ids = JSON.parse(await readFile(new URL('../../promo/ids.json', import.meta.url), 'utf8'));
 const TITLE = 'Image viewer check (temporary)';
-const png = `${ids.directory}/image-viewer-check-${process.pid}.png`;
 const client = new DaemonClient({ ...localDaemonOptions(`${homedir()}/.paseo`), clientId: `verify-${randomUUID()}`, clientType: 'cli', appVersion: '0.16.0', connectTimeoutMs: 10000, reconnect: { enabled: false } });
 const api = createPaseoApi(client);
 const rpc = (m, i) => client.invokePluginRpc('flowly', m, i);
@@ -43,10 +42,12 @@ browser.newContext = async (options) => {
   return context;
 };
 
-const link = `${ids.directory}/image-viewer-link-${process.pid}`, folder = `${ids.directory}/image-viewer-folder-${process.pid}.png`;
-let card, s;
+// Everything this run writes sits in a directory it creates; cleanup removes only that.
+let card, s, dir;
 try {
   await client.connect();
+  dir = await mkdtemp(`${ids.directory}/image-viewer-check-`);
+  const png = `${dir}/picture.png`, link = `${dir}/link`, folder = `${dir}/folder.png`;
   const draw = await browser.newPage({ viewport: { width: 2400, height: 1600 } });
   await draw.setContent('<body style="margin:0;height:1600px;background:repeating-linear-gradient(0deg,#0003 0 2px,transparent 2px 100px),repeating-linear-gradient(90deg,#0003 0 2px,transparent 2px 100px),linear-gradient(135deg,#1565c0,#2e7d32);font:bold 200px sans-serif;color:#fff;display:flex;align-items:center;justify-content:center">LARGE 2400</body>');
   await draw.screenshot({ path: png });
@@ -187,23 +188,27 @@ try {
   await page.waitForTimeout(900);
   const compact = await box(name || 'Session picture');
   check('compact window fits the width', near(compact.width, 400), JSON.stringify(compact));
-  await page.screenshot({ path: `${out}06-compact.png` });
+  await shot(s, `${out}06-compact.png`);
   check('page errors', !s.errors.length, s.errors.join(' | '));
 } catch (e) {
   failures++;
   console.log('ERROR', String(e).slice(0, 600));
-  if (s) await s.page.screenshot({ path: '/tmp/iv-error.png' }).catch(() => {});
+  if (s) await shot(s, '/tmp/iv-error.png').catch(() => {});
 } finally {
   await browser.close().catch(() => {});
-  if (card) {
-    const t = await task(card.id);
-    const gone = t && (await rpc('tasks.delete', { id: t.id, revision: t.revision, archive: true, acknowledgedWarnings: [] }).catch((e) => ({ error: String(e) })));
-    console.log('cleanup', JSON.stringify(gone), 'card left:', !!(await task(card.id)), card.id, card.workspaceId);
+  try {
+    if (card) {
+      const t = await task(card.id);
+      const gone = t && (await rpc('tasks.delete', { id: t.id, revision: t.revision, archive: true, acknowledgedWarnings: [] }));
+      const left = !!(await task(card.id));
+      check('cleanup', !left, `${JSON.stringify(gone?.archived)} card left: ${left} ${card.id} ${card.workspaceId}`);
+    }
+  } catch (e) {
+    check('cleanup', false, `${card.id} ${String(e).slice(0, 300)}`);
+  } finally {
+    if (dir) await rm(dir, { recursive: true, force: true });
+    await api.dispose().catch(() => {}); await client.close().catch(() => {});
   }
-  await rm(png, { force: true });
-  await rm(link, { force: true });
-  await rm(folder, { recursive: true, force: true });
-  await api.dispose().catch(() => {}); await client.close().catch(() => {});
 }
 console.log(failures ? `${failures} FAILED` : 'ALL PASSED');
 process.exit(failures ? 1 : 0);

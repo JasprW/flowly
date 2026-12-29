@@ -26,5 +26,5 @@ PASS session image uses the viewer
 PASS session image closes
 PASS compact window fits the width {"x":0,"y":296.6666259765625,"width":400,"height":266.66668701171875}
 PASS page errors
-cleanup {"id":"ee7a9db8-b075-4fc2-9f32-7ca0a8ea5e97","backup":"~/.paseo/plugin-data/flowly/removed/task-ee7a9db8-b075-4fc2-9f32-7ca0a8ea5e97-2026-12-29T09-58-26-615Z.json","archived":{"sessions":1,"workspace":true}} card left: false ee7a9db8-b075-4fc2-9f32-7ca0a8ea5e97 wks_049745da2678a662
+PASS cleanup {"sessions":1,"workspace":true} card left: false 7e70cc5b-ac30-4636-97f7-89eb10db26e0 wks_8884e572a87f99d3
 ALL PASSED

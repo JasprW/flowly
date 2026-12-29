@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { clampZoom, fitScale, insideImage, maxScale, toggleZoom, zoomAt } from "./image-zoom";
+import { clampZoom, fitScale, insideImage, layoutScale, maxScale, toggleZoom, zoomAt } from "./image-zoom";
 
 const view = { width: 1000, height: 800 };
 const large = { width: 4000, height: 2000 };
@@ -36,6 +36,14 @@ test("double tap goes to actual size and back; a small image is enlarged", () =>
   expect(zoomed.scale).toBe(1);
   expect(toggleZoom(zoomed, { x: 0, y: 0 }, large, view)).toEqual(fitted);
   expect(toggleZoom({ scale: 1, x: 0, y: 0 }, { x: 0, y: 0 }, small, view).scale).toBe(2.5);
+});
+
+test("a very large image is laid out smaller but still zooms to its own size", () => {
+  const huge = { width: 8192, height: 4096 };
+  expect(layoutScale(huge)).toBe(0.5);
+  expect(layoutScale(large)).toBe(1);
+  expect(toggleZoom({ scale: fitScale(huge, view), x: 0, y: 0 }, { x: 0, y: 0 }, huge, view).scale).toBeCloseTo(1);
+  expect(maxScale(huge, view)).toBe(2);
 });
 
 test("tells the image from the backdrop around it", () => {

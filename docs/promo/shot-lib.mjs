@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const SIDEBAR_WIDTH = 320; // Paseo's left host sidebar (personal workspaces); never part of a shot
+const COMPACT_WIDTH = 640;
 
 const dirs = (p) => { try { return readdirSync(p).map((n) => join(p, n)); } catch { return []; } };
 
@@ -168,8 +169,10 @@ export async function closeCard(s, { timeout = 15000, closeLabel = 'Close side b
 }
 
 // Screenshot to `path`. An explicit clip is in page coordinates but is never allowed to reach into the sidebar.
+// A compact window has no docked sidebar (it is a closed drawer), so the whole window is taken.
 export async function shot(s, path, clip = s.clip) {
   await hidePrivate(s.page, s.project);
+  if (s.page.viewportSize().width < COMPACT_WIDTH) return s.page.screenshot({ path });
   const x = Math.max(clip.x, SIDEBAR_WIDTH);
   await s.page.screenshot({ path, clip: { ...clip, x, width: clip.width - (x - clip.x) } });
 }

@@ -15,7 +15,7 @@ import {
 import { IconButton, Label, Notice, font, radius, space, useTheme } from "./ui";
 import { motionDuration, useReduceMotion } from "./motion";
 import { useShortcutBlock } from "./shortcuts";
-import { clampZoom, fitScale, insideImage, toggleZoom, zoomAt, type Point, type Size, type Zoom } from "./image-zoom";
+import { clampZoom, fitScale, insideImage, layoutScale, toggleZoom, zoomAt, type Point, type Size, type Zoom } from "./image-zoom";
 import { t } from "../shared/i18n";
 
 type ViewerContent = {
@@ -34,8 +34,6 @@ const buttonStep = 1.5;
 const doubleTapMs = 300;
 /** Movement below this is a tap, not a drag. */
 const tapSlop = 6;
-/** Longest edge the image is laid out at: iOS decodes at layout size, so the layout holds the detail zooming shows. */
-const maxLayoutEdge = 4096;
 
 /** Touch browsers would otherwise zoom and scroll the page with the same fingers. */
 const noPageGestures = { touchAction: "none" } as ViewStyle;
@@ -44,13 +42,15 @@ const noPageGestures = { touchAction: "none" } as ViewStyle;
 export function ImageViewer({ open, onClose, ...content }: ViewerContent & { open: boolean; onClose(): void }) {
   useShortcutBlock(open);
   const reduced = useReduceMotion();
-  // The last content stays through the closing fade, then its bytes are let go.
+  // The last content stays through the closing fade, then its bytes are let go: the render drops the closed body too.
   const held = useRef<ViewerContent | null>(null);
+  const [, release] = useState(0);
   if (open) held.current = content;
   useEffect(() => {
-    if (open) return;
+    if (open || !held.current) return;
     const timer = setTimeout(() => {
       held.current = null;
+      release((n) => n + 1);
     }, 500);
     return () => clearTimeout(timer);
   }, [open]);
@@ -139,8 +139,7 @@ function Stage({
 
   const measured = (width: number, height: number) => {
     if (!width || !height) return setFailed(true);
-    const k = Math.min(1, maxLayoutEdge / Math.max(width, height));
-    setImage((old) => old ?? { width: width * k, height: height * k });
+    setImage((old) => old ?? { width, height });
   };
   useEffect(() => {
     // RN-web's onLoad carries no size (see session-image.tsx); native reports it there.
@@ -152,12 +151,14 @@ function Stage({
     };
   }, [uri]);
 
+  const laidOut = image ? layoutScale(image) : 1;
   const apply = (next: Zoom, animate = false) => {
     zoom.current = next;
+    const shown = { ...next, scale: next.scale / laidOut };
     for (const axis of ["scale", "x", "y"] as const) {
       if (animate && !reduced)
-        Animated.timing(motion[axis], { toValue: next[axis], duration: motionDuration.reverse, useNativeDriver: false, isInteraction: false }).start();
-      else motion[axis].setValue(next[axis]);
+        Animated.timing(motion[axis], { toValue: shown[axis], duration: motionDuration.reverse, useNativeDriver: false, isInteraction: false }).start();
+      else motion[axis].setValue(shown[axis]);
     }
   };
   useEffect(() => {
@@ -249,10 +250,10 @@ function Stage({
             image
               ? {
                   position: "absolute",
-                  width: image.width,
-                  height: image.height,
-                  left: (view.width - image.width) / 2,
-                  top: (view.height - image.height) / 2,
+                  width: image.width * laidOut,
+                  height: image.height * laidOut,
+                  left: (view.width - image.width * laidOut) / 2,
+                  top: (view.height - image.height * laidOut) / 2,
                   transform: [{ translateX: motion.x }, { translateY: motion.y }, { scale: motion.scale }],
                 }
               : { ...StyleSheet.absoluteFillObject, opacity: 0 }
