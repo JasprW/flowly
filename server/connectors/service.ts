@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import {
   connectionInput,
-  externalTarget,
+  externalTargets,
   externalTitle,
   familyOf,
   itemTypeOf,
@@ -255,13 +255,38 @@ export class ConnectorService {
       if (!a.external) continue;
       const ref = a.external;
       const own = connections.find((c) => c.id === ref.connectionId);
-      const same =
-        own ||
-        connections.find((c) => {
-          if (familyOf(c.provider) !== familyOf(ref.provider)) return false;
+      let same = own;
+      if (!same) {
+        const candidates = connections.flatMap((c) => {
+          if (familyOf(c.provider) !== familyOf(ref.provider)) return [];
           const found = recognizeUrl(a.target, c);
-          return !!found && "key" in found && found.key === ref.key;
+          return found && "key" in found && found.key === ref.key
+            ? [{ connection: c, item: { itemType: found.itemType, key: found.key } }]
+            : [];
         });
+        if (candidates.length === 1) same = candidates[0].connection;
+        else if (candidates.length > 1) {
+          // With several matching integrations, probe access without changing the
+          // cache or recording connection health. A summary fetch must not replace
+          // cached full content and its fingerprint (Notion sets updatedCoversContent:false).
+          for (const candidate of candidates) {
+            if (candidate.connection.authFailed) continue;
+            if ((this.blockedUntil.get(candidate.connection.id) || 0) > this.clock()) continue;
+            try {
+              await adapterFor(candidate.connection.provider).get(
+                candidate.connection,
+                this.fetchImpl,
+                candidate.item,
+                false,
+              );
+              same = candidate.connection;
+              break;
+            } catch (error) {
+              if (!(error instanceof ExternalError)) throw error;
+            }
+          }
+        }
+      }
       out.set(a.id, same ? { ...ref, connectionId: same.id, provider: same.provider } : null);
     }
     return out;
@@ -342,21 +367,43 @@ export class ConnectorService {
   /** The item a link or bare key names, checked with the service; null when it isn't one of a connection. */
   async recognize(target: string): Promise<{ external: ExternalRef; url: string; title: string } | null> {
     const connections = await this.connections.all();
-    const match = externalTarget(target, connections);
-    if (!match) return null;
-    if ("space" in match) {
-      const connection = connections.find((c) => c.id === match.connectionId)!;
-      const lookup = adapterFor(connection.provider).lookup;
-      if (!lookup) return null;
-      const id = await this.call(connection.id, (c) => lookup(c, this.fetchImpl, match.space, match.title));
-      return this.resolve(connection.id, id, "page");
-    }
+    const matches = externalTargets(target, connections);
+    if (!matches.length) return null;
     const link = /^[a-z]+:\/\//i.test(target.trim());
-    return this.resolve(match.connectionId, match.key, match.itemType).catch((error) => {
+    let authError: ExternalError | undefined;
+    let notFoundError: ExternalError | undefined;
+    for (const match of matches) {
+      try {
+        if ("space" in match) {
+          const connection = connections.find((c) => c.id === match.connectionId)!;
+          const lookup = adapterFor(connection.provider).lookup;
+          if (!lookup) continue;
+          const id = await this.call(connection.id, (c) => lookup(c, this.fetchImpl, match.space, match.title));
+          return await this.resolve(connection.id, id, "page");
+        }
+        return await this.resolve(match.connectionId, match.key, match.itemType);
+      } catch (error) {
+        if (error instanceof ExternalError) {
+          if (error.code === "EXTERNAL_NOT_FOUND") {
+            notFoundError ??= error;
+            continue;
+          }
+          if (error.code === "EXTERNAL_AUTH" && matches.length > 1) {
+            authError ??= error;
+            continue;
+          }
+          if (!link && error.code === "EXTERNAL_INVALID") return null;
+        }
+        throw error;
+      }
+    }
+    if (authError) throw authError;
+    if (notFoundError) {
       // A bare "a/b#12" or "2024" may be a file path; only a link insists on being an item.
-      if (!link && error instanceof ExternalError && (error.code === "EXTERNAL_NOT_FOUND" || error.code === "EXTERNAL_INVALID")) return null;
-      throw error;
-    });
+      if (!link) return null;
+      throw notFoundError;
+    }
+    return null;
   }
 
   /** Fetches the item (it must exist and be visible) and returns what an artifact stores. */

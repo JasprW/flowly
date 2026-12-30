@@ -43,6 +43,36 @@ test("a ui fence parses to the code block the notice keys off, closed or streami
   });
 });
 
+test("multi-backtick code spans strip boundary padding", () => {
+  expect(parseSessionInline("Read `` `foo` `` and `plain`")).toEqual([
+    { kind: "text", text: "Read " },
+    { kind: "code", text: "`foo`" },
+    { kind: "text", text: " and " },
+    { kind: "code", text: "plain" },
+  ]);
+});
+
+test("escaped plain-text backticks stay literal without showing the escape slash", () => {
+  expect(parseSessionInline("Use \\`plain\\` and `code`")).toEqual([
+    { kind: "text", text: "Use `plain` and " },
+    { kind: "code", text: "code" },
+  ]);
+});
+
+test("an escaped plain-text backtick stays separate from an adjacent code span", () => {
+  expect(parseSessionInline("a\\``b`")).toEqual([
+    { kind: "text", text: "a`" },
+    { kind: "code", text: "b" },
+  ]);
+});
+
+test("unpaired backtick runs do not cause quadratic parsing", () => {
+  const text = Array.from({ length: 800 }, (_, i) => "`".repeat(i + 1) + "a").join("");
+  const started = performance.now();
+  parseSessionInline(text);
+  expect(performance.now() - started).toBeLessThan(200);
+});
+
 test("links accept <angle> destinations with spaces, nested parens and titles", () => {
   const link = (text: string) => parseSessionInline(text)[0];
   expect(link("[验收](</Users/a/Search System/docs/D+1.md>)")).toEqual({
