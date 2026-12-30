@@ -199,10 +199,10 @@ export class InsightsService {
     if (wanted.size) {
       const workspaces = new Set(tasks.map((t) => t.workspaceId));
       try {
-        for (const agent of await workspaceAgents(paseo, workspaces)) {
+        await workspaceAgents(paseo, workspaces, (agent) => {
           const model = wanted.has(agent.id) ? modelId(agent as Parameters<typeof modelId>[0]) : "";
           if (model) models.set(agent.id, model);
-        }
+        });
       } catch {
         // Turns without a model stay under "Unknown model".
       }
@@ -218,10 +218,10 @@ export class InsightsService {
     const models = new Map<string, string>();
     if (!wanted.size) return models;
     try {
-      for (const agent of await workspaceAgents(paseo, workspaces)) {
+      await workspaceAgents(paseo, workspaces, (agent) => {
         const model = wanted.has(agent.id) ? modelId(agent as Parameters<typeof modelId>[0]) : "";
         if (model) models.set(agent.id, model);
-      }
+      });
     } catch {
       // Cards whose turns carry no model fall into "other".
     }

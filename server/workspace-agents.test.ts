@@ -58,3 +58,15 @@ test("reads nothing without a workspace", async () => {
   expect(await workspaceAgents(paseo, [])).toEqual([]);
   expect(calls).toHaveLength(0);
 });
+
+test("hands over the sessions read before a later page fails", async () => {
+  const { paseo } = host(agents, true);
+  const list = paseo.agents.list.bind(paseo.agents);
+  paseo.agents.list = (async (options: Options) => {
+    if (options.page.cursor) throw new Error("boom");
+    return list(options as never);
+  }) as never;
+  const read: { id: string }[] = [];
+  await expect(workspaceAgents(paseo, ["a"], (agent) => read.push(agent))).rejects.toThrow("boom");
+  expect(ids(read)).toEqual(["a1", "a2"]);
+});

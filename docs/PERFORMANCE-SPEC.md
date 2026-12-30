@@ -169,7 +169,7 @@ Same Samsung cold-start first-chip observations: 17.94/18.548 s before → 15.81
 From Paseo 0.23, a host-wide agent list with `includeArchived` reads every session record Paseo keeps, once per page, and the daemon answers nothing else meanwhile. Flowly's own archived background sessions are part of those records.
 
 - A daemon read that needs archived sessions of known workspaces passes `filter.workspaceId`, one workspace per request (`server/workspace-agents.ts`; several at once are asked 8 at a time). Covers `sessions.archived`, `sessions.archived-refs`, `usage.task`, Insights, workflow insights, the auto review's conversation and the session list of `flowly_get_task`.
-- A host that ignores the filter is recognised by the first answer holding another workspace's session. That listing is then followed to its end as one full scan, so an older host pays no more than before. Results are always filtered by workspace in Flowly.
+- A host that ignores the filter is recognised by the first answer holding another workspace's session. That listing is then followed to its end as one full scan, so an older host pays no more than before. The one host this cannot tell is one whose every session is in the first workspace asked: it is read up to 9 times, with the same results. Results are always filtered by workspace in Flowly.
 - Do not add a host-wide `includeArchived` list to a path that opens or polls something on screen.
 - Live-only lists (`includeArchived: false`) come from the daemon's memory and stay host-wide.
 

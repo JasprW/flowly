@@ -21,6 +21,8 @@
   | session → first message, sidebar already loaded | 330 → 331 ms | 330 → 330 ms |
 
 - UNRUN: the desktop app window, a physical phone, iOS; Insights pages; a host older than 0.23 (covered by a unit test only).
+- The phone comparison AGENTS.md asks for is missing: no phone was reachable (AndroMeld not running, no adb device). User decision 2026-12-30: merge with it recorded as unrun.
+- PR #150 review: Insights again keeps the models read before a later page fails.
 - Not changed: background sessions are still archived, not deleted (PASEO-0.16-SPEC §3.1), and the existing records stay. Workspace restore still scans the whole host once when a card leaves Done.
 - No tour, tip or heartbeat change: same behaviour, faster.
 
