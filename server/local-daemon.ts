@@ -86,9 +86,10 @@ async function localCredential(home: string) {
 
 /**
  * COMPAT(sdk-local-daemon): a short-lived local daemon connection for the few
- * daemon calls the plugin SDK (`PaseoApi`, @getpaseo/client 0.11.2) does not
- * expose yet: workspace restore, session unarchive (WORKSPACE-RESTORE-SPEC) and
- * clearing a session's native attention (SESSION-ATTENTION-SPEC). Connects the
+ * daemon calls the plugin SDK (`PaseoApi`) does not expose: the Paseo version and
+ * the directory-preserving project removal on every host, and before Paseo 0.23 also
+ * workspace restore, session unarchive (WORKSPACE-RESTORE-SPEC), clearing a session's
+ * native attention (SESSION-ATTENTION-SPEC) and session delete. Connects the
  * way the `paseo` CLI does: through the user-only owner socket in `paseo.pid`
  * (`ownerEndpoint`, Paseo 0.21.4+, no credential), or on older versions the
  * `listen` address with the local credential file. The token is never logged. `methods` must exist on this

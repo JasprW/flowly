@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 import type { PaseoApi } from "@getpaseo/client";
 import { BoardStore } from "./store";
 import { openLocalDaemon } from "./local-daemon";
+import { allAgents, hostPaseo } from "./host-paseo";
 import { paseoHome } from "./service";
 import {
   nativeAttentionToken,
@@ -155,7 +156,7 @@ export class SessionReadStore {
   }
 }
 
-/** One short-lived connection to Paseo's own (native) read state. */
+/** Paseo's own (native) read state: the SDK (0.23+) or a short-lived local connection. */
 export interface NativeAttentionConnection {
   /** Live (unarchived) sessions with their native attention fields. */
   agents(): Promise<AttentionAgent[]>;
@@ -164,17 +165,36 @@ export interface NativeAttentionConnection {
   close(): Promise<void>;
 }
 export interface NativeAttention {
-  connect(): Promise<NativeAttentionConnection>;
+  /** `paseo`: the caller's connection; without one, the plugin's own (`server.paseo`). */
+  connect(paseo?: PaseoApi): Promise<NativeAttentionConnection>;
+}
+
+type ClearableAgent = { clearAttention(): Promise<void> };
+
+/** `clearAttention` is in the plugin SDK since Paseo 0.23; the pinned SDK does not type it. Null on older hosts. */
+function sdkAttention(paseo: PaseoApi | null): NativeAttentionConnection | null {
+  if (!paseo) return null;
+  const agent = (id: string) => paseo.agents.ref(id) as unknown as ClearableAgent;
+  if (typeof (agent("probe") as Partial<ClearableAgent>).clearAttention !== "function") return null;
+  return {
+    agents: () => allAgents((options) => paseo.agents.list(options)),
+    clear: async (ids) => void (await Promise.all(ids.map((id) => agent(id).clearAttention()))),
+    close: async () => undefined,
+  };
 }
 
 /**
- * COMPAT(sdk-local-daemon): `PaseoApi` cannot clear a session's attention in
- * @getpaseo/client 0.11.2; the daemon serves `clear_agent_attention`. Use a
- * short-lived local connection until the SDK exposes it (SESSION-ATTENTION-SPEC).
+ * Uses the SDK where it can clear a session's attention (Paseo 0.23+).
+ *
+ * COMPAT(sdk-local-daemon): before 0.23 only the daemon serves `clear_agent_attention`,
+ * so those hosts get a short-lived local connection (SESSION-ATTENTION-SPEC). Remove it
+ * when the minimum host is 0.23.
  */
 export function daemonNativeAttention(home = paseoHome()): NativeAttention {
   return {
-    async connect() {
+    async connect(paseo) {
+      const sdk = sdkAttention(paseo ?? hostPaseo());
+      if (sdk) return sdk;
       const client = await openLocalDaemon(
         home,
         "flowly-session-reads",
@@ -182,16 +202,7 @@ export function daemonNativeAttention(home = paseoHome()): NativeAttention {
         "This Paseo version cannot sync read state.",
       );
       return {
-        async agents() {
-          const found: AttentionAgent[] = [];
-          let cursor: string | undefined;
-          do {
-            const page = await client.fetchAgents({ page: { limit: 200, cursor } });
-            for (const { agent } of page.entries) found.push(agent as AttentionAgent);
-            cursor = page.pageInfo.nextCursor ?? undefined;
-          } while (cursor);
-          return found;
-        },
+        agents: () => allAgents((options) => client.fetchAgents(options)),
         clear: (ids) => client.clearAgentAttention(ids),
         close: () => client.close().catch(() => undefined),
       };
@@ -254,14 +265,14 @@ export class SessionReadService {
     const receipt = await this.reads.mark(input, () => this.current(input, paseo));
     // The Flowly receipt is committed; Paseo's own unread flag follows. A failure
     // keeps the receipt and is retried by `syncNative`.
-    if (receipt && receipt.token !== manualUnreadToken) await this.clearNative([receipt.agentId]);
+    if (receipt && receipt.token !== manualUnreadToken) await this.clearNative([receipt.agentId], paseo);
     return receipt;
   }
-  private async clearNative(agentIds: string[]) {
+  private async clearNative(agentIds: string[], paseo: PaseoApi) {
     if (!this.native || agentIds.length === 0) return true;
     let connection: NativeAttentionConnection | null = null;
     try {
-      connection = await this.native.connect();
+      connection = await this.native.connect(paseo);
       await connection.clear(agentIds);
       return true;
     } catch (e) {

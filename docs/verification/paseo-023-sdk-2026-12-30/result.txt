@@ -1,0 +1,237 @@
+Paseo 0.23.0, installed plugin reloaded from the uncommitted tree on b0da984.
+
+1. docs/verification/fixtures/workspace-restore/e2e.mjs (worktree, directory and linked card at the same time)
+PASS existing: finished session is unread in Paseo
+PASS existing: Mark as read cleared Paseo's unread flag
+PASS worktree: finished session is unread in Paseo
+PASS directory: finished session is unread in Paseo
+PASS worktree: Mark as read cleared Paseo's unread flag
+PASS directory: Mark as read cleared Paseo's unread flag
+PASS directory: workspace archived and recoverable (recoverable/unarchive)
+PASS worktree: workspace archived and recoverable (recoverable/restore)
+event workspace_restored Workspace restored; 0 session(s) restored.
+PASS directory: restore recorded
+PASS directory: same workspace ID is active again
+PASS directory: workspace listed by Paseo
+PASS directory: directory exists
+PASS directory: card still bound to wks_dbba30f44e4c5417
+PASS directory: session 3f3496b0-979b-45ee-a495-04089a6143a7 restored (archivedAt null)
+event workspace_restored Worktree recreated on branch kanban/restore-worktree-1798597202204-fb36ee and workspace restored; 0 session(s) restored.
+PASS worktree: restore recorded
+PASS worktree: same workspace ID is active again
+PASS worktree: workspace listed by Paseo
+PASS worktree: directory exists
+PASS worktree: back on branch kanban/restore-worktree-1798597202204-fb36ee
+PASS directory: restored session answers (idle: AGAIN)
+PASS worktree: card still bound to wks_2c1f45a24d81774f
+PASS worktree: session 1e75e40b-4a39-4e95-8019-88264c4aee5e restored (archivedAt null)
+PASS existing: session archived, workspace kept
+PASS worktree: restored session answers (idle: AGAIN)
+event sessions_restored 1 session(s) restored.
+PASS existing: restore recorded
+PASS existing: Flowly unarchived the session
+PASS existing: same workspace ID is active again
+PASS existing: workspace listed by Paseo
+PASS existing: directory exists
+PASS existing: card still bound to wks_56c22db6f70e4256
+PASS existing: session 6c912801-f4ed-4d1b-9e51-d471f0cc0b1e restored (archivedAt null)
+PASS existing: restored session answers (idle: AGAIN)
+PASS no extra restore without a new wrap-up (restore events: 1)
+PASS cleanup: Kanban project removed
+PASS cleanup: cards removed
+PASS cleanup: session 3f3496b0-979b-45ee-a495-04089a6143a7 deleted
+PASS cleanup: session 6c912801-f4ed-4d1b-9e51-d471f0cc0b1e deleted
+PASS cleanup: session 1e75e40b-4a39-4e95-8019-88264c4aee5e deleted
+PASS cleanup: temp repo removed
+PASS cleanup: worktree ~/.paseo/worktrees/0tvdt2wx/kanban-restore-worktree-1798597202204-fb36ee removed
+ALL PASSED
+e2e exit 0
+
+2. session delete() over server.paseo (temporary plugin flowly-probe, removed afterwards)
+2026-12-30T02:13:53.564Z  stdout    PROBE workspace wks_5f091ccd00e56075                                            
+2026-12-30T02:13:53.632Z  stdout    PROBE agent 750cf55c-ad5d-48d9-b892-a651eb146ad3 delete is function             
+2026-12-30T02:13:53.866Z  stdout    PROBE listed after delete: false refresh: null                                  
+2026-12-30T02:13:53.875Z  stdout    PROBE done, workspace archived
+
+3. Plugin reload while a temporary session runs (reload.mjs, summary on a Tinylink card)
+PASS temporary session running: daa679f2-d023-4b80-8caf-a81ea8f17181 background true
+reloaded in 5985 ms; left-sessions.txt now: (none)
+PASS session is gone after the plugin started again
+PASS left-sessions.txt is empty and removed
+The old process logged "Daemon client is disposed" for archive() and delete(); the new one deleted the session.
+
+4. Flowly's own local connections in the daemon log (clientId flowly-*, "connected via hello")
+Old code, same day: flowly-session-reads 51
+Final code, during 1 and 3: 2026-12-30T02:19:46.898Z plugin:flowly Deleting agent daa679f2-d023-4b80-8caf-a81ea8f17181 from registry
+2026-12-30T02:19:48.505Z reload-check Deleting agent daa679f2-d023-4b80-8caf-a81ea8f17181 from registry
+local connections { 'flowly-project-remove': 1 }
+(flowly-project-remove is the fixture project's removal; it stays on the local connection by design.)
+
+5. Section 3 again after auto review round 2 (an id leaves left-sessions.txt only once its session is gone)
+PASS temporary session running: 16a3b3b4-8348-47c1-bf47-75a97041ed05 background true
+reloaded in 7728 ms; left-sessions.txt now: 16a3b3b4-8348-47c1-bf47-75a97041ed05
+PASS session is gone after the plugin started again
+PASS left-sessions.txt is empty and removed
+reload check exit 0
+2026-12-30T02:25:03.969Z plugin:flowly deletes the session
+2026-12-30T02:25:04.673Z reload-check deletes the session
+local connections {}
+Section 1 was not rerun: only the start-up cleanup changed after it.
+
+6. Section 1 again on the final code, with the restored-session count (section 1's own run still says 0 session(s))
+PASS worktree: finished session is unread in Paseo
+PASS worktree: Mark as read cleared Paseo's unread flag
+PASS directory: finished session is unread in Paseo
+PASS existing: finished session is unread in Paseo
+PASS directory: Mark as read cleared Paseo's unread flag
+PASS existing: Mark as read cleared Paseo's unread flag
+PASS worktree: workspace archived and recoverable (recoverable/restore)
+PASS directory: workspace archived and recoverable (recoverable/unarchive)
+event workspace_restored Workspace restored; 1 session(s) restored.
+PASS directory: restore recorded
+PASS directory: the note counts the session that came back (Workspace restored; 1 session(s) restored.)
+PASS directory: same workspace ID is active again
+PASS directory: workspace listed by Paseo
+PASS directory: directory exists
+PASS directory: card still bound to wks_aad340679f6b1486
+PASS directory: session 9b324417-e776-45c1-8345-aab3773ed20d restored (archivedAt null)
+event workspace_restored Worktree recreated on branch kanban/restore-worktree-1798597752731-9651fc and workspace restored; 1 session(s) restored.
+PASS worktree: restore recorded
+PASS worktree: the note counts the session that came back (Worktree recreated on branch kanban/restore-worktree-1798597752731-9651fc and workspace restored; 1 session(s) restored.)
+PASS worktree: same workspace ID is active again
+PASS worktree: workspace listed by Paseo
+PASS worktree: directory exists
+PASS worktree: back on branch kanban/restore-worktree-1798597752731-9651fc
+PASS worktree: card still bound to wks_bf2c111c0637f21b
+PASS worktree: session 9abdcd66-a26e-438f-98cf-d8a647f4e6f1 restored (archivedAt null)
+PASS existing: session archived, workspace kept
+PASS directory: restored session answers (idle: AGAIN)
+PASS worktree: restored session answers (idle: AGAIN)
+event sessions_restored 1 session(s) restored.
+PASS existing: restore recorded
+PASS existing: the note counts the session that came back (1 session(s) restored.)
+PASS existing: same workspace ID is active again
+PASS existing: workspace listed by Paseo
+PASS existing: directory exists
+PASS existing: card still bound to wks_9e05953c3c6e1196
+PASS existing: session 0c35d4a2-fa55-4efe-9c25-d0d5bee32c34 restored (archivedAt null)
+PASS existing: restored session answers (idle: AGAIN)
+PASS no extra restore without a new wrap-up (restore events: 1)
+PASS cleanup: Kanban project removed
+PASS cleanup: cards removed
+PASS cleanup: session 9b324417-e776-45c1-8345-aab3773ed20d deleted
+PASS cleanup: session 9abdcd66-a26e-438f-98cf-d8a647f4e6f1 deleted
+PASS cleanup: session 0c35d4a2-fa55-4efe-9c25-d0d5bee32c34 deleted
+PASS cleanup: temp repo removed
+PASS cleanup: worktree ~/.paseo/worktrees/3mqzt42r/kanban-restore-worktree-1798597752731-9651fc removed
+ALL PASSED
+e2e exit 0
+local connections {"flowly-project-remove":1}
+
+7. Section 1 again after a failed session listing became a retry and a recorded reason (the failure itself: unit tests only)
+PASS directory: finished session is unread in Paseo
+PASS directory: Mark as read cleared Paseo's unread flag
+PASS existing: finished session is unread in Paseo
+PASS existing: Mark as read cleared Paseo's unread flag
+PASS worktree: finished session is unread in Paseo
+PASS worktree: Mark as read cleared Paseo's unread flag
+PASS directory: workspace archived and recoverable (recoverable/unarchive)
+PASS worktree: workspace archived and recoverable (recoverable/restore)
+event workspace_restored Workspace restored; 1 session(s) restored.
+PASS directory: restore recorded
+PASS directory: the note counts the session that came back (Workspace restored; 1 session(s) restored.)
+PASS directory: same workspace ID is active again
+PASS directory: workspace listed by Paseo
+PASS directory: directory exists
+PASS directory: card still bound to wks_09f9813c851196df
+PASS directory: session 170f602b-3345-4d44-97a2-96f0c0714753 restored (archivedAt null)
+PASS directory: restored session answers (idle: AGAIN)
+event workspace_restored Worktree recreated on branch kanban/restore-worktree-1798598072300-24dbbb and workspace restored; 1 session(s) restored.
+PASS worktree: restore recorded
+PASS worktree: the note counts the session that came back (Worktree recreated on branch kanban/restore-worktree-1798598072300-24dbbb and workspace restored; 1 session(s) restored.)
+PASS worktree: same workspace ID is active again
+PASS worktree: workspace listed by Paseo
+PASS worktree: directory exists
+PASS worktree: back on branch kanban/restore-worktree-1798598072300-24dbbb
+PASS worktree: card still bound to wks_7cefa9e15f2b4a1b
+PASS worktree: session 31687f4e-777c-48e0-a7cc-27165095c342 restored (archivedAt null)
+PASS existing: session archived, workspace kept
+PASS worktree: restored session answers (idle: AGAIN)
+event sessions_restored 1 session(s) restored.
+PASS existing: restore recorded
+PASS existing: the note counts the session that came back (1 session(s) restored.)
+PASS existing: same workspace ID is active again
+PASS existing: workspace listed by Paseo
+PASS existing: directory exists
+PASS existing: card still bound to wks_8b21dd82c63d0654
+PASS existing: session da2b5ed0-fb6f-40a5-b106-8cc400369d00 restored (archivedAt null)
+PASS existing: restored session answers (idle: AGAIN)
+PASS no extra restore without a new wrap-up (restore events: 1)
+PASS cleanup: Kanban project removed
+PASS cleanup: cards removed
+PASS cleanup: session 31687f4e-777c-48e0-a7cc-27165095c342 deleted
+PASS cleanup: session 170f602b-3345-4d44-97a2-96f0c0714753 deleted
+PASS cleanup: session da2b5ed0-fb6f-40a5-b106-8cc400369d00 deleted
+PASS cleanup: temp repo removed
+PASS cleanup: worktree ~/.paseo/worktrees/3f8j1vhv/kanban-restore-worktree-1798598072300-24dbbb removed
+ALL PASSED
+e2e exit 0
+local connections {"flowly-project-remove":1} (conn_66a6230e668b4dccbbd19724d88c317c, two log lines)
+
+On the code of section 7: npm run typecheck exit 0; Vitest in three shards exit 0, 1747 passed, 6 skipped.
+
+8. Section 1 again after the card was kept wrapped up when no session listing works (that failure: unit tests only)
+PASS worktree: finished session is unread in Paseo
+PASS directory: finished session is unread in Paseo
+PASS existing: finished session is unread in Paseo
+PASS worktree: Mark as read cleared Paseo's unread flag
+PASS directory: Mark as read cleared Paseo's unread flag
+PASS existing: Mark as read cleared Paseo's unread flag
+PASS directory: workspace archived and recoverable (recoverable/unarchive)
+PASS worktree: workspace archived and recoverable (recoverable/restore)
+event workspace_restored Workspace restored; 1 session(s) restored.
+PASS directory: restore recorded
+PASS directory: the note counts the session that came back (Workspace restored; 1 session(s) restored.)
+PASS directory: same workspace ID is active again
+PASS directory: workspace listed by Paseo
+PASS directory: directory exists
+PASS directory: card still bound to wks_f2d117fc8e90c0da
+PASS directory: session a4d98a14-67df-4cd3-b79e-1d36f89841d7 restored (archivedAt null)
+PASS directory: restored session answers (idle: AGAIN)
+PASS existing: session archived, workspace kept
+event workspace_restored Worktree recreated on branch kanban/restore-worktree-1798598375615-11419d and workspace restored; 1 session(s) restored.
+PASS worktree: restore recorded
+PASS worktree: the note counts the session that came back (Worktree recreated on branch kanban/restore-worktree-1798598375615-11419d and workspace restored; 1 session(s) restored.)
+PASS worktree: same workspace ID is active again
+PASS worktree: workspace listed by Paseo
+PASS worktree: directory exists
+PASS worktree: back on branch kanban/restore-worktree-1798598375615-11419d
+PASS worktree: card still bound to wks_f4ba6a1033748653
+PASS worktree: session 5f64ce1f-4d82-402f-a298-469c450a874d restored (archivedAt null)
+event sessions_restored 1 session(s) restored.
+PASS existing: restore recorded
+PASS existing: the note counts the session that came back (1 session(s) restored.)
+PASS existing: same workspace ID is active again
+PASS existing: workspace listed by Paseo
+PASS existing: directory exists
+PASS existing: card still bound to wks_99e4edadba09ada4
+PASS worktree: restored session answers (idle: AGAIN)
+PASS existing: session 5f492f09-bb18-4069-adb3-139ba79789da restored (archivedAt null)
+PASS existing: restored session answers (idle: AGAIN)
+PASS no extra restore without a new wrap-up (restore events: 1)
+PASS cleanup: Kanban project removed
+PASS cleanup: cards removed
+PASS cleanup: session a4d98a14-67df-4cd3-b79e-1d36f89841d7 deleted
+PASS cleanup: session 5f64ce1f-4d82-402f-a298-469c450a874d deleted
+PASS cleanup: session 5f492f09-bb18-4069-adb3-139ba79789da deleted
+PASS cleanup: temp repo removed
+PASS cleanup: worktree ~/.paseo/worktrees/3pjq0ih2/kanban-restore-worktree-1798598375615-11419d removed
+ALL PASSED
+e2e exit 0
+local connections {'flowly-project-remove': 1}
+On this code: npm run typecheck and Vitest in three shards, 1750 passed.
+
+9. reload.mjs changed after sections 3 and 5: it now only picks a session created after its own request, and skips a card that already has one (auto review).
+Run on the changed script: stopped with "nothing was reloaded or deleted". The demo card's session was not loaded, and Paseo refuses a child of such a session ("Caller agent not found"). The plugin code of sections 3 and 5 is unchanged.
+
+UNRUN: the changed reload.mjs up to its PASS lines; a host older than 0.23 (unit tests only); Unwrap pressed in the UI (same code as the reopen).

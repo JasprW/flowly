@@ -17,12 +17,12 @@ Status: the user requested this on 2026-10-15 and chose option A, a temporary di
 - **Sessions** (user follow-up the same day: "把session也复活"): after the workspace is back, the sessions that a wrap-up of this card archived are unarchived too.
   - **Which sessions**: archived sessions in the workspace whose `archivedAt` falls within one of the card's `wrapped_up` / `workspace_auto_archived` events. The window runs from 120 s before the event to 5 s after it; the event is recorded right after archiving, and re-archiving a workspace re-stamps its sessions.
   - **Left archived**: sessions the user archived at other times, and summarizer children.
-  - **How**: the daemon's agent refresh (`refreshAgent`). It unarchives the session and reloads it from provider persistence. A session that never ran has nothing to reload; refresh reports an error, but the session is unarchived anyway, so it counts as restored.
+  - **How**: the SDK's `unarchive()` on Paseo 0.23+ (see Transport). On older hosts the daemon's agent refresh (`refreshAgent`): it unarchives the session and reloads it from provider persistence. A session that never ran has nothing to reload; refresh reports an error, but the session is unarchived anyway, so it counts as restored.
   - **Already-restored workspace**: if the workspace is already active but sessions from the wrap-up are still archived (e.g. restored by the first version of this feature), reopening the card revives them and records `sessions_restored`.
   - **Failures**: listed per session in the note; the others are still restored.
 - **Execution**: runs in the background after the status write and never blocks it. At most one restore runs per card at a time. Before restoring, the plugin re-checks that the card is still out of Done/Cancelled and not archived.
 - **Activity** (actor `system`):
-  - `workspace_restored`: notes whether the worktree was recreated and on which branch, and how many sessions came back.
+  - `workspace_restored`: notes whether the worktree was recreated and on which branch, and how many of the wrap-up's sessions came back, whether Paseo's restore or Flowly brought them back. The sessions are listed before the restore, because Paseo brings back the ones archived with the workspace itself; Flowly unarchives only those still archived afterwards. A listing that fails is tried once more. When it fails again before the restore, the workspace is still restored, the sessions still archived afterwards are brought back, and the note says `at least N session(s) restored` with the reason (Unwrap also returns it in `failed`). When the listing after the restore fails too, nobody knows which sessions are left: the note says `sessions still to restore` with the reason instead of a count, and this event does not end the wrapped-up state (`currentWrapup`). Unwrap stays available and brings back the sessions still archived; a card that was reopened gets them the next time it is reopened. For a workspace that is already active nothing can be done without the list: `workspace_restore_skipped` with the reason, so Unwrap can be pressed again.
   - `sessions_restored`: the workspace was already active; only sessions came back.
   - `workspace_restore_skipped`: unreachable daemon, unrecoverable workspace, or failed restore, with the reason. Skips are recorded only when the plugin's own wrap-up archived the workspace.
   - Silent when the workspace is not archived, which leaves nothing to do.
@@ -39,24 +39,26 @@ User request 2026-11-10 (card "Done 卡片支持 Unwrap up"): a wrapped-up card 
   - The workspace is restored only when the plugin's wrap-up archived it or the card owns it. A shared workspace (e.g. the project main) is never restored; when the wrap-up kept it, only the sessions come back.
   - A workspace that is already active counts as success: only sessions are revived.
 - **Activity** (actor `human`):
-  - success: `workspace_restored`, with the same note as a reopen (`Workspace already active` when nothing was restored). This ends the wrapped-up state, so the sidebar shows *Finished* again with its Wrap up button.
+  - success: `workspace_restored`, with the same note as a reopen (`Workspace already active` when nothing was restored). This ends the wrapped-up state (unless sessions are still to restore, above), so the sidebar shows *Finished* again with its Wrap up button.
   - sessions that fail to revive are listed in the note and returned in `failed`; the workspace and the other sessions still count as restored. The client shows them as an error.
   - `workspace_restore_skipped` with the reason when Paseo is unreachable, the workspace is unrecoverable, it was archived outside this card's wrap-up, or the restore fails. The RPC then fails with the same reason; the card stays wrapped up and can be retried.
 - **Concurrency**: shares the per-card lock with the reopen restore; concurrent presses run one restore and get the same result.
 - **Auto wrap-up**: runs only when a card enters Done/Cancelled from another lane (`afterStatus` in `index.server.ts`); there is no background scan or restart sweep. An unwrapped card staying in Done is therefore not wrapped up again until it leaves and re-enters Done/Cancelled.
 
-## Temporary transport: COMPAT(sdk-workspace-restore)
+## Transport
 
-`@getpaseo/client` 0.11.2 gives plugins `PaseoApi.workspaces` with only list/open/create/archive. Its agent handle `refresh()` only re-fetches; it does not unarchive. The `paseo` CLI has no restore command either. The daemon does serve `workspace.recovery.inspect/restore` and agent refresh, and `DaemonClient` exposes them as `inspectWorkspaceRecovery` / `restoreWorkspace` / `refreshAgent`.
+**Paseo 0.23+: the SDK.** `workspaces.ref(id).inspectRecovery()` and `.restore()`, `agents.list({ filter: { includeArchived: true } })` and `agents.ref(id).unarchive()`. All of them are checked before the run (the pinned SDK does not type them); when any is missing the run uses the older transport below as a whole. Unwrap uses the caller's connection, so the caller's permissions apply; a reopen runs in the background on `lastingPaseo` ([PASEO-0.23-SPEC](PASEO-0.23-SPEC.md)). `unarchive()` does not reload the session as the refresh below does: Paseo loads it when it is next opened or sent a message, as after a daemon restart, and a session that never ran is not an error.
 
-Until the SDK exposes restore, `server/workspace-restore.ts` connects the way the `paseo` CLI does:
+### Older hosts: COMPAT(sdk-workspace-restore)
+
+Before 0.23 the SDK has no workspace restore or session unarchive, and the `paseo` CLI has no restore command either. The daemon does serve `workspace.recovery.inspect/restore` and agent refresh, and `DaemonClient` exposes them as `inspectWorkspaceRecovery` / `restoreWorkspace` / `refreshAgent`, so `server/workspace-restore.ts` connects the way the `paseo` CLI does:
 
 1. Read `$PASEO_HOME/paseo.pid` (default `~/.paseo`). When it has an `ownerEndpoint` (Paseo 0.21.4+: a Unix socket or named pipe only the user can open), connect to that and skip step 2; otherwise use `listen`. Resolve the address as the `paseo` CLI does (Paseo 0.13 `resolveDaemonTarget`, `daemonTarget` in `server/local-daemon.ts`): `host:port`, a bare port, `tcp://host:port`, a Unix socket (`/path`, `~/path`, `unix://path`) or a Windows named pipe (`\\.\pipe\name`, `pipe://name`). Sockets and pipes are opened with `net.connect` and spoken to through the bundled `ws` package, because Node's built-in WebSocket cannot use them (Linux and Windows desktop installs listen on a socket or pipe; TCP-only support made every local connection fail there, found in telemetry 2026-10-27). An empty `listen` means Paseo's supervisor is restarting the daemon: `LocalDaemonUnavailable`, like a missing credential; both are logged, not reported (TELEMETRY-SPEC §11.2). Paseo writes `paseo.pid` in place (created empty and then written; `listen` set later by truncating and rewriting), so an empty or unparsable file is read again up to 10 times 50 ms apart, as Paseo's own `readPidLock` does; still unreadable, or no file at all, is `LocalDaemonUnavailable` too (telemetry 2026-11-10: `SyntaxError` from `JSON.parse` on 18 installs). A connection the daemon does not complete (timeout, refused, closed) is `LocalDaemonUnavailable` with the reason in the log; a daemon that rejects the local credential (`DaemonAuthenticationError`) and a Paseo version without the needed methods stays a reported error.
 2. Without an `ownerEndpoint` only: read the local credential from `$PASEO_HOME/local-credential`; newer Paseo versions no longer write it. The daemon accepts it only for the address it listens on.
 3. Open a short-lived `DaemonClient` (`@getpaseo/client/internal/daemon-client`, bundled from the pinned version), with `localCredential` when step 2 applied. Inspect the workspace, restore it, list archived sessions (`fetchAgents`) and refresh the chosen ones, all on one connection, closed in `finally`. The token is never logged or returned.
 4. If the connection or methods are missing, record `workspace_restore_skipped`. The status change itself is unaffected.
 
-This departs from "use the supplied Paseo SDK"; AGENTS.md lists it as an explicit, temporary exception. **When the SDK exposes workspace restore**, replace `daemonWorkspaceRecovery` with the SDK calls (workspace restore, session unarchive). Keep `WorkspaceRecovery` / `RecoveryConnection` as the seam: tests inject a fake, so only the transport changes. Then delete the credential/pid reading and this section.
+This departs from "use the supplied Paseo SDK"; AGENTS.md lists it as an explicit exception for these hosts. **When the minimum host is 0.23**, delete this transport. `WorkspaceRecovery` / `RecoveryConnection` stay as the seam: tests inject a fake. `server/local-daemon.ts` itself is still needed for project removal ([PROJECT-REMOVE-SPEC](PROJECT-REMOVE-SPEC.md)) and the Paseo version in error reports ([TELEMETRY-SPEC](TELEMETRY-SPEC.md) §11.3).
 
 ## Acceptance
 
@@ -66,6 +68,8 @@ This departs from "use the supplied Paseo SDK"; AGENTS.md lists it as an explici
   - finished or archived cards are ignored;
   - unrecoverable, unreachable and failed restores are recorded; a live workspace is silent;
   - concurrent moves restore once;
+  - sessions Paseo brings back with the workspace are counted and not revived again;
+  - a failed listing is retried; one that keeps failing is recorded with its reason, never as zero sessions; when no listing works the card stays wrapped up and a second Unwrap brings the rest back;
   - only wrap-up sessions are revived (summarizer and earlier archives skipped);
   - an already-active workspace still gets its sessions back;
   - a failed revive is reported while the others come back;

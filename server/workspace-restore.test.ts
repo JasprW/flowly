@@ -158,6 +158,102 @@ test("sessions archived by the wrap-up come back with the workspace; others stay
   expect(x.recovery.close).toHaveBeenCalled();
 });
 
+test("sessions Paseo brings back with the workspace are counted, and only the rest are revived", async () => {
+  const x = await setup({
+    events: [{ ...wrapped, at: wrapAt }],
+    sessions: [session("paseo", wrapAt), session("rest", wrapAt), session("old", "2026-10-15T07:00:00.000Z")],
+  });
+  x.recovery.restore.mockImplementation(async () => {
+    x.recovery.archivedSessions.mockResolvedValue([session("rest", wrapAt), session("old", "2026-10-15T07:00:00.000Z")]);
+  });
+  await x.service.restoreAfterReopen("t");
+  expect(x.recovery.reviveSession.mock.calls.map((c) => c[0])).toEqual(["rest"]);
+  expect((await x.store.read()).events.at(-1)?.note).toMatch(/; 2 session\(s\) restored\.$/);
+});
+
+test("when the sessions cannot be listed after the restore, all of the wrap-up's are revived", async () => {
+  const x = await setup({ events: [{ ...wrapped, at: wrapAt }], sessions: [session("a", wrapAt), session("b", wrapAt)] });
+  x.recovery.restore.mockImplementation(async () => {
+    x.recovery.archivedSessions.mockRejectedValue(new Error("busy"));
+  });
+  await x.service.restoreAfterReopen("t");
+  expect(x.recovery.reviveSession.mock.calls.map((c) => c[0])).toEqual(["a", "b"]);
+  expect((await x.store.read()).events.at(-1)?.note).toMatch(/; 2 session\(s\) restored\.$/);
+});
+
+test("a failed first listing is retried before the restore", async () => {
+  const x = await setup({ events: [{ ...wrapped, at: wrapAt }], sessions: [session("a", wrapAt)] });
+  x.recovery.archivedSessions.mockRejectedValueOnce(new Error("busy"));
+  x.recovery.restore.mockImplementation(async () => {
+    expect(x.recovery.archivedSessions).toHaveBeenCalledTimes(2);
+    x.recovery.archivedSessions.mockResolvedValue([]);
+  });
+  await x.service.restoreAfterReopen("t");
+  expect((await x.store.read()).events.at(-1)?.note).toMatch(/; 1 session\(s\) restored\.$/);
+});
+
+test("when the first listing keeps failing the note says why, and sessions still archived come back", async () => {
+  const x = await setup({ status: "done", events: [{ ...wrapped, at: wrapAt }] });
+  x.recovery.archivedSessions.mockRejectedValue(new Error("busy"));
+  x.recovery.restore.mockImplementation(async () => {
+    x.recovery.archivedSessions.mockResolvedValue([session("rest", wrapAt), session("old", "2026-10-15T07:00:00.000Z")]);
+  });
+  const reason = "the archived sessions could not be listed before the restore: busy";
+  expect(await x.service.unwrap("t")).toEqual({ restored: true, failed: [reason] });
+  expect(x.recovery.reviveSession.mock.calls.map((c) => c[0])).toEqual(["rest"]);
+  expect((await x.store.read()).events.at(-1)).toMatchObject({
+    action: "workspace_restored",
+    note: `Worktree recreated on branch kanban/x and workspace restored; at least 1 session(s) restored; ${reason}.`,
+  });
+});
+
+test("when no listing works the card stays wrapped up, and a second Unwrap brings the rest back", async () => {
+  const state = recoverable();
+  const x = await setup({ status: "done", events: [{ ...wrapped, at: wrapAt }], state });
+  x.recovery.archivedSessions.mockRejectedValue(new Error("busy"));
+  const reason = "the archived sessions could not be listed: busy";
+  expect(await x.service.unwrap("t")).toEqual({ restored: true, failed: [reason] });
+  let board = await x.store.read();
+  expect(board.events.at(-1)).toMatchObject({
+    action: "workspace_restored",
+    note: `Worktree recreated on branch kanban/x and workspace restored; sessions still to restore: ${reason}.`,
+  });
+  expect(currentWrapup(board.events, "t")).not.toBeNull();
+  // The workspace is back; only its sessions are left, whoever archives it next.
+  expect(archivedByWrapup(board.events, "t")).toBe(false);
+
+  x.recovery.inspect.mockResolvedValue({ kind: "unavailable", workspaceId: "w", reason: "workspace_not_archived", message: "x" });
+  x.recovery.archivedSessions.mockResolvedValue([session("a", wrapAt), session("b", wrapAt), session("old", "2026-10-15T07:00:00.000Z")]);
+  expect(await x.service.unwrap("t")).toEqual({ restored: true, failed: [] });
+  expect(x.recovery.restore).toHaveBeenCalledTimes(1);
+  expect(x.recovery.reviveSession.mock.calls.map((c) => c[0])).toEqual(["a", "b"]);
+  board = await x.store.read();
+  expect(board.events.at(-1)).toMatchObject({ action: "workspace_restored", note: "Workspace already active; 2 session(s) restored." });
+  expect(currentWrapup(board.events, "t")).toBeNull();
+});
+
+test("after a reopen that could list nothing, the next reopen brings the sessions back", async () => {
+  const x = await setup({ events: [{ ...wrapped, at: wrapAt }] });
+  x.recovery.archivedSessions.mockRejectedValue(new Error("busy"));
+  await x.service.restoreAfterReopen("t");
+  expect((await x.store.read()).events.at(-1)?.note).toContain("sessions still to restore");
+  x.recovery.inspect.mockResolvedValue({ kind: "unavailable", workspaceId: "w", reason: "workspace_not_archived", message: "x" });
+  x.recovery.archivedSessions.mockResolvedValue([session("a", wrapAt)]);
+  await x.service.restoreAfterReopen("t");
+  expect((await x.store.read()).events.at(-1)).toMatchObject({ action: "sessions_restored", note: "1 session(s) restored." });
+});
+
+test("an active workspace whose sessions cannot be listed is a recorded skip, not zero sessions", async () => {
+  const active: RecoveryState = { kind: "unavailable", workspaceId: "w", reason: "workspace_not_archived", message: "x" };
+  const kept = { action: "wrapped_up", note: "1 session(s) archived; workspace kept; card kept", at: wrapAt };
+  const x = await setup({ status: "done", events: [kept], state: active });
+  x.recovery.archivedSessions.mockRejectedValue(new Error("busy"));
+  await expect(x.service.unwrap("t")).rejects.toThrow("The archived sessions could not be listed: busy");
+  const board = await x.store.read();
+  expect(board.events.at(-1)).toMatchObject({ action: "workspace_restore_skipped", note: "The archived sessions could not be listed: busy" });
+  expect(currentWrapup(board.events, "t")).not.toBeNull();
+});
+
 test("a workspace already back still gets its wrap-up sessions; re-archiving re-stamps them", async () => {
   // The user's card: wrapped up, restored without sessions, then auto-archived and reopened again.
   const x = await setup({

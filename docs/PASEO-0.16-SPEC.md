@@ -204,6 +204,8 @@
 
 ## 5. 对 AGENTS.md 例外的影响
 
+2026-12-30：Paseo 0.23 的 SDK 已提供 workspace 恢复、session 取消归档、清除 attention 和删除 session，下表中这几项在 0.23+ 改走 SDK，本地连接只留给旧宿主，见 [PASEO-0.23-SPEC](PASEO-0.23-SPEC.md)。下表是 0.16 时的结论。
+
 2026-11-16 正式版 0.16.0 复验确认：下面后台工作区和临时 session 清理例外的收窄继续适用；SDK 仍无 agent 删除能力，保留旧宿主与 archive 失败的硬删除回退。
 
 

@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { BoardEvent } from "./model";
-import { currentWrapup } from "./wrapup-state";
+import { currentWrapup, sessionsPending } from "./wrapup-state";
 
 let n = 0;
 const ev = (action: string, extra: Partial<BoardEvent> = {}): BoardEvent =>
@@ -15,5 +15,8 @@ test("a wrap-up applies until the workspace is restored or the card leaves Done/
   expect(currentWrapup([done, auto, ev("status_changed", { from: "done", to: "cancelled" })], "t")).toBe(auto);
   expect(currentWrapup([done, wrap, ev("status_changed", { from: "done", to: "development" })], "t")).toBeNull();
   expect(currentWrapup([done, wrap, ev("workspace_restored")], "t")).toBeNull();
+  const partly = ev("workspace_restored", { note: `Workspace restored; ${sessionsPending}: busy.` });
+  expect(currentWrapup([done, wrap, partly], "t")).toBe(wrap);
+  expect(currentWrapup([done, wrap, partly, ev("workspace_restored")], "t")).toBeNull();
   expect(currentWrapup([done, { ...wrap, taskId: "other" }], "t")).toBeNull();
 });

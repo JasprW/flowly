@@ -26,6 +26,14 @@
 - UNRUN: iOS, session and artifact images on a phone (same viewer component), the three dialog backdrops on a tablet.
 - No tour, tip or heartbeat change: a fix of existing behaviour.
 
+## SDK calls replace part of the local connection on Paseo 0.23 (card "Paseo 0.23 上用 SDK 取代部分内部连接调用") — 2026-12-30
+
+- On 0.23+ restoring a wrapped-up workspace and its sessions, clearing native attention and hard-deleting a temporary session go through the SDK; older hosts keep the local connection. Contract: [PASEO-0.23-SPEC](PASEO-0.23-SPEC.md). AGENTS.md exceptions narrowed.
+- Workspace restore moved too, though the card left it open: it shares one connection with the session restore, and 0.23.0 has it.
+- A plugin reload closes the SDK connection under a running temporary session, so nothing can remove it then: its id goes to `left-sessions.txt` and the next start deletes it through the SDK. (The first version fell back to the local connection; auto review round 1 sent that back.)
+- Fixed on the user's request: Paseo's restore brings back the sessions archived with the workspace itself, so the activity note said `0 session(s) restored` although they were back. They are now listed before the restore and counted; a listing that keeps failing is recorded with its reason instead of a zero, and when nothing could be listed the card stays wrapped up so Unwrap can be pressed again (auto review). Contract: [WORKSPACE-RESTORE-SPEC](WORKSPACE-RESTORE-SPEC.md) "Activity".
+- Refactor: no tour, tip, telemetry or What's new change. Evidence and unrun checks: [result](verification/paseo-023-sdk-2026-12-30/result.txt).
+
 ## Older session images refused (card "图片预览优化") — 2026-12-29
 
 - Report: images further up a long session showed `That image is not part of this session.` The files were still there.

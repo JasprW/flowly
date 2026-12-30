@@ -67,13 +67,23 @@ try {
   created.paseoProjectId = project.paseoProjectId;
   note("project", project.id, project.paseoProjectId);
 
-  for (const mode of ["worktree", "directory"]) {
+  const cards = {};
+  // Both settle before cleanup, so nothing is created after it.
+  const runs = await Promise.allSettled(["worktree", "directory", "existing"].map(async (mode) => {
+    // A linked workspace is kept by the wrap-up: only the session is archived, and Flowly itself brings it back.
+    const linked = mode === "existing"
+      ? await client.createWorkspace({ title: `Restore linked ${stamp}`, source: { kind: "directory", path: repo, projectId: project.paseoProjectId } })
+      : null;
+    const linkedId = linked?.workspace?.id ?? linked?.id;
+    if (linkedId) created.workspaces.push(linkedId);
     const t = await rpc("tasks.create", {
+      ...(linkedId ? { workspaceId: linkedId } : {}),
       projectId: project.id, operationId: `uk-restore-e2e-${stamp}-${mode}`, title: `Restore ${mode} ${stamp}`,
       mode, baseRef: mode === "worktree" ? "main" : "",
     });
     created.tasks.push(t.id);
-    created.workspaces.push(t.workspaceId);
+    cards[mode] = t.id;
+    if (!linkedId) created.workspaces.push(t.workspaceId);
     const ws = await workspace(t.workspaceId);
     const dir = ws?.workspaceDirectory ?? ws?.directory ?? ws?.cwd;
     if (mode === "worktree") created.worktrees.push(dir);
@@ -87,37 +97,44 @@ try {
         initialPrompt: "Reply with the single word OK. Do not use tools.",
       });
       agentId = agent.id;
+      created.agents.push(agentId);
       // A session that has run has provider persistence, like a real card session.
       note("session first turn:", (await client.waitForFinish(agentId, 120000)).status);
-      created.agents.push(agentId);
       note("session", agentId);
+      // Mark as read also clears Paseo's own unread flag (SESSION-ATTENTION-SPEC).
+      const unread = (await client.fetchAgent(agentId)).agent;
+      check(unread.requiresAttention === true, `${mode}: finished session is unread in Paseo`);
+      await rpc("sessions.mark-read", { taskId: t.id, agentId, token: JSON.stringify([agentId, unread.attentionReason, unread.attentionTimestamp]) });
+      check((await client.fetchAgent(agentId)).agent.requiresAttention === false, `${mode}: Mark as read cleared Paseo's unread flag`);
     } catch (e) {
-      note("session not created:", e.message);
+      check(false, `${mode}: session step failed: ${e.message}`);
     }
     const branch = mode === "worktree" ? git(dir, "rev-parse", "--abbrev-ref", "HEAD") : null;
 
     // Done, then wrap up keeping the card (what the Done prompt does), unless auto wrap-up already did.
     let current = await rpc("tasks.update", { id: t.id, revision: t.revision, status: "done" });
     // Auto wrap-up runs in the background and waits for the session's summary first; without it this takes the full 20 s.
-    const auto = await waitFor(async () => (await events(t.id)).some((e) => e.action === "workspace_auto_archived"), "auto wrap-up", 20000).catch(() => false);
+    const auto = await waitFor(async () => (await events(t.id)).some((e) => e.action === "workspace_auto_archived" || e.action === "wrapped_up"), "auto wrap-up", 20000).catch(() => false);
     if (!auto) {
       current = await task(t.id);
       const result = await rpc("tasks.wrapup", { id: t.id, revision: current.revision, acknowledgedWarnings: (await rpc("tasks.wrapup-check", { id: t.id })).warnings, keepCard: true });
       note("wrap-up", result.note);
     } else note("auto wrap-up archived it");
     const archived = await client.inspectWorkspaceRecovery(t.workspaceId);
-    check(archived.kind === "recoverable", `${mode}: workspace archived and recoverable (${archived.kind}/${archived.action ?? archived.reason})`);
+    if (linkedId) check(!!(await client.fetchAgent(agentId)).agent.archivedAt && archived.reason === "workspace_not_archived", "existing: session archived, workspace kept");
+    else check(archived.kind === "recoverable", `${mode}: workspace archived and recoverable (${archived.kind}/${archived.action ?? archived.reason})`);
     if (mode === "worktree") note("worktree dir after archive exists:", existsSync(dir));
 
     // Move it out of Done.
     current = await task(t.id);
     await rpc("tasks.update", { id: t.id, revision: current.revision, status: "todo" });
     const restored = await waitFor(
-      async () => (await events(t.id)).find((e) => e.action === "workspace_restored" || e.action === "workspace_restore_skipped"),
+      async () => (await events(t.id)).find((e) => e.action === "workspace_restored" || e.action === "workspace_restore_skipped" || e.action === "sessions_restored"),
       `${mode} restore event`,
     );
     note("event", restored.action, restored.note);
-    check(restored.action === "workspace_restored", `${mode}: restore recorded`);
+    check(restored.action === (linkedId ? "sessions_restored" : "workspace_restored"), `${mode}: restore recorded`);
+    check(/(^|; )1 session\(s\) restored\.$/.test(restored.note), `${mode}: the note counts the session that came back (${restored.note})`);
     const after = await client.inspectWorkspaceRecovery(t.workspaceId);
     check(after.kind === "unavailable" && after.reason === "workspace_not_archived", `${mode}: same workspace ID is active again`);
     const ws2 = await workspace(t.workspaceId);
@@ -129,11 +146,15 @@ try {
       const a = await client.fetchAgent(agentId);
       const archivedAt = a?.agent?.archivedAt ?? a?.archivedAt ?? null;
       check(!archivedAt, `${mode}: session ${agentId} restored (archivedAt ${archivedAt})`);
+      await client.sendAgentMessage(agentId, "Reply with the single word AGAIN. Do not use tools.");
+      const turn = await client.waitForFinish(agentId, 120000);
+      check(turn.status === "idle" && /AGAIN/.test(turn.lastMessage ?? ""), `${mode}: restored session answers (${turn.status}: ${turn.lastMessage})`);
     }
-  }
+  }));
+  for (const run of runs) if (run.status === "rejected") throw run.reason;
 
   // A second move out of Done without a new wrap-up must not restore again.
-  const first = created.tasks[1];
+  const first = cards.directory;
   let cur = await task(first);
   cur = await rpc("tasks.update", { id: first, revision: cur.revision, status: "done" });
   cur = await rpc("tasks.update", { id: first, revision: cur.revision, status: "todo" });

@@ -4,7 +4,8 @@ import type { PaseoApi } from "@getpaseo/client";
 import { BoardStore, columnOrder } from "./server/store";
 import { BoardService, dataDirectory, migrateLegacyPluginData, paseoHome } from "./server/service";
 import { readPaseoVersion } from "./server/paseo-version";
-import { lastingPaseo, setHostPaseo } from "./server/host-paseo";
+import { hostPaseo, lastingPaseo, setHostPaseo } from "./server/host-paseo";
+import { removeLeftSessions } from "./server/summarizer-remove";
 import { SessionMetadataSync, workspaceBindings } from "./server/session-metadata";
 import { ChangeFeed } from "./server/change-feed";
 import { NativeDirectoryPicker, detectNativePicker, listDirectories } from "./server/directories";
@@ -271,6 +272,7 @@ export default function contribute(host: PluginServerContext) {
       if (retry) setTimeout(() => void syncReads(false), 30_000).unref?.();
     });
   void syncReads(true);
+  void removeLeftSessions(hostPaseo(), store.directory).catch((e) => logFailure("Flowly temporary session cleanup failed:", e));
   server.handle(rpc.readSessionReceipts, () => sessionReads.read());
   server.handle(rpc.readAttentionCount, (_, { paseo }) => readAttentionCount(store, sessionReads, paseo));
   server.handle(rpc.markSessionRead, (input, { paseo }) =>
@@ -306,7 +308,7 @@ export default function contribute(host: PluginServerContext) {
     wrapups.check(input.id, paseo),
   );
   server.handle(rpc.wrapup, (input, { paseo }) => wrapups.run(input, paseo));
-  server.handle(rpc.unwrap, (input) => restores.unwrap(input.id));
+  server.handle(rpc.unwrap, (input, { paseo }) => restores.unwrap(input.id, paseo));
   const tools = new ToolServer(store);
   tools.agents.connectors = connectors;
   // Project memory (PROJECT-MEMORY-SPEC): confirmed knowledge shared across a project's cards.
@@ -485,7 +487,7 @@ export default function contribute(host: PluginServerContext) {
   const afterStatus = (previous: string | undefined, task: { id: string; status: string }, caller: PaseoApi) => {
     const paseo = lastingPaseo(caller);
     if (finished(previous) && !finished(task.status)) {
-      void restores.restoreAfterReopen(task.id).catch((e) =>
+      void restores.restoreAfterReopen(task.id, paseo).catch((e) =>
         logFailure("Kanban workspace restore failed:", e),
       );
       return;

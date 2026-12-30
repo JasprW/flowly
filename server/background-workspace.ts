@@ -12,16 +12,16 @@ export const BACKGROUND_TITLE = "Flowly background";
 
 /** What the plugin does with a remembered background workspace before a run. */
 export type Revival = "live" | "restored" | "gone";
-export type Revive = (workspaceId: string) => Promise<Revival>;
+export type Revive = (workspaceId: string, paseo?: PaseoApi) => Promise<Revival>;
 
 /**
- * COMPAT(sdk-workspace-restore): the SDK cannot restore an archived workspace, so
- * this goes over the same short-lived local connection as WORKSPACE-RESTORE-SPEC.
+ * Restores through the SDK on Paseo 0.23+, and over the same short-lived local
+ * connection as WORKSPACE-RESTORE-SPEC on older hosts (COMPAT(sdk-workspace-restore)).
  * Anything Paseo cannot bring back (removed, unreachable) counts as gone: a new one is made.
  */
 export function daemonRevive(recovery: WorkspaceRecovery = daemonWorkspaceRecovery()): Revive {
-  return async (workspaceId) => {
-    const daemon = await recovery.connect();
+  return async (workspaceId, paseo) => {
+    const daemon = await recovery.connect(paseo);
     try {
       const state = await daemon.inspect(workspaceId);
       if (state.kind === "recoverable") {
@@ -102,7 +102,7 @@ export class BackgroundWorkspaces {
   private async open(project: Project, paseo: PaseoApi) {
     const known = (await this.read()).projects[project.id];
     if (known) {
-      const state = await this.revive(known).catch((e) => {
+      const state = await this.revive(known, paseo).catch((e) => {
         logFailure("Flowly could not restore its background workspace; making a new one:", e);
         return "gone" as const;
       });

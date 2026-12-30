@@ -10,7 +10,7 @@ The memory review, the Insights digest and workflow insights each create a tempo
 
 - **One per project**: these runs use a plugin-owned workspace titled `Flowly background`, created at the project root (`source: { kind: "directory", path: primaryPath, projectId: paseoProjectId }`). It is never bound to a card and never chosen from card workspaces.
 - **Remembered**: its id is stored per project in `background-workspaces.json` in the plugin data directory (`{ version: 1, projects: { <projectId>: <workspaceId> } }`, atomic replace). Invalid data is preserved, and the run fails with an error instead of resetting it.
-- **Before a run**: when an id is stored, Paseo is asked about it over the short-lived local daemon connection (the same COMPAT path as WORKSPACE-RESTORE-SPEC, `workspace.recovery.inspect/restore`):
+- **Before a run**: when an id is stored, Paseo is asked about it the way WORKSPACE-RESTORE-SPEC "Transport" does (the SDK on Paseo 0.23+, the short-lived local daemon connection on older hosts):
   - archived and recoverable: restore it and reuse it;
   - not archived: reuse it as it is;
   - unavailable (removed), or the daemon cannot be reached: create a new one and store its id. The old one is left alone.
