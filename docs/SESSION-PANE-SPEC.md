@@ -164,3 +164,30 @@ Request: phones cannot attach images to a session message; New task (with its fi
 ## 7. Phone fell back to the plain scroll view (2026-10-23, user report; confirmed fixed on device)
 
 Symptom: on a phone the transcript did not rise with the keyboard. Cause: `virtualized` tested `typeof FlatList === "function"`; the host's FlatList is not necessarily a plain function (memo/forwardRef objects fail the test), so phones silently used the non-inverted `ScrollView`, which has no keyboard lift. The test is now `!!FlatList`. Together with Android `keyboardDismissMode: "none"` (scrolling no longer closes the IME), the transcript rises with the composer when the reader is at the newest output, and can be scrolled while typing.
+
+## 8. Rewind to an earlier message (2026-12-30, user request)
+
+Goal: return a session to one of the user's earlier messages without leaving the sidebar, as Paseo's own session view does.
+
+### 8.1 What Paseo offers
+
+- `paseo.agents.ref(id).rewind({ messageId, mode })` is part of the plugin SDK (`@getpaseo/client`) from **0.23.0**. 0.22 and older have only the internal daemon call, which Flowly does not use for this. The pinned SDK (0.16) does not type it, so the client feature-detects it.
+- `mode` is `conversation`, `files` or `both`. The session's `capabilities.supportsRewindConversation / supportsRewindFiles / supportsRewindBoth` say which apply. Built-in providers: Claude all three; Codex, Pi and OMP the conversation only; OpenCode only both together; Copilot and other ACP providers none.
+- The message itself is removed too: the session returns to the moment before it was sent. A running turn is stopped first. It cannot be undone.
+
+### 8.2 Behavior
+
+- A rewind button (undo arrow) sits in the free space left of each of the user's messages that has text and is recorded in the timeline (not a message still being sent). Web: shown while the pointer is over the message or the button has keyboard focus. Phones: always shown. It takes no extra room.
+- It is not shown when the host has no `rewind`, the session's provider supports no mode, or the session is archived.
+- It opens a dialog, *Rewind to this message?*, with one button per supported mode and Cancel. The text says that it cannot be undone, that the current turn stops (only while one runs), and that files lose later changes by anyone (only when a files mode is offered).
+- Before rewinding, the client checks again that the session is live and belongs to the card's workspace.
+- After a conversation rewind (`conversation`, `both`): the removed output leaves the transcript (§1.3, `retirements`), the message's text returns to the message box when the box is empty (typed text is never replaced), and the next steps suggested by the removed turn are hidden. Images of the message are not put back, as in Paseo. A message the slim transcript holds cut short (its item has `clipped: true`) is read in full first, so its text comes back whole; when it cannot be read, the conversation is not rewound and an error says so.
+- After `files` the transcript and the message box stay as they are.
+- A failure shows Paseo's error above the message box; nothing else changes.
+- Card status, progress notes and the workpad are not rewound.
+- Messages waiting in Flowly's queue stay queued and are sent when the session is idle, as after Stop.
+
+### 8.3 Acceptance
+
+Unit: modes by host, capabilities and archived state; the workspace check before the call; the full text of a clipped message, and no rewind without it. Live (Paseo 0.23, temporary card): button, dialog, conversation rewind with text restored (also a message over 12,000 characters), typed text kept, files rewind, a Codex session offering the conversation only.
+Onboarding: tip `session-rewind`, a More features line and README. Telemetry: no heartbeat field.

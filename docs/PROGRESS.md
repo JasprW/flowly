@@ -34,6 +34,14 @@
 - Fixed on the user's request: Paseo's restore brings back the sessions archived with the workspace itself, so the activity note said `0 session(s) restored` although they were back. They are now listed before the restore and counted; a listing that keeps failing is recorded with its reason instead of a zero, and when nothing could be listed the card stays wrapped up so Unwrap can be pressed again (auto review). Contract: [WORKSPACE-RESTORE-SPEC](WORKSPACE-RESTORE-SPEC.md) "Activity".
 - Refactor: no tour, tip, telemetry or What's new change. Evidence and unrun checks: [result](verification/paseo-023-sdk-2026-12-30/result.txt).
 
+## Rewind a session from the sidebar (card "会话回滚") — 2026-12-30
+
+- User request: check whether a plugin can return a session to a given turn, and support it in the sidebar session. Paseo's plugin SDK has `agents.ref(id).rewind()` from 0.23.0; older hosts show no button. Contract: [SESSION-PANE-SPEC](SESSION-PANE-SPEC.md) §8.
+- Client only: `client/session-rewind.ts` (modes, workspace check, call), an arrow beside each of the user's messages (`client/session-transcript.tsx`), a dialog with the supported modes (`client/session-preview.tsx`).
+- Auto review round 1: a long message whose cut fell on blank lines was taken as complete, so its full text was lost. Clipped items now carry `clipped`, and the conversation is not rewound unless the full text was read.
+- Onboarding: tip `session-rewind`, a More features line, README. Telemetry: no heartbeat field.
+- Evidence and unrun checks: [session-rewind-2026-12-30](verification/session-rewind-2026-12-30/result.txt).
+
 ## Older session images refused (card "图片预览优化") — 2026-12-29
 
 - Report: images further up a long session showed `That image is not part of this session.` The files were still there.

@@ -14,6 +14,8 @@ export const tailItemSchema = z.object({
   messageId: z.string().optional(),
   clientMessageId: z.string().optional(),
   callId: z.string().optional(),
+  /** `text` is not the whole text. */
+  clipped: z.boolean().optional(),
 });
 export const tailEntrySchema = z.object({
   seqStart: z.number().optional(),
@@ -38,7 +40,10 @@ export function slimTimeline(
     if (!raw || !type) return [];
     const item: TailEntry["item"] = { type };
     const text = str(raw.text);
-    if (text !== undefined) item.text = clip(text, type === "reasoning" ? TAIL_REASONING_MAX : TAIL_TEXT_MAX);
+    if (text !== undefined) {
+      item.text = clip(text, type === "reasoning" ? TAIL_REASONING_MAX : TAIL_TEXT_MAX);
+      if (item.text !== text) item.clipped = true;
+    }
     for (const field of ["name", "status", "messageId", "clientMessageId", "callId"] as const) {
       const value = str(raw[field]);
       if (value !== undefined) item[field] = value;
