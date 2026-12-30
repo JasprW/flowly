@@ -1,0 +1,33 @@
+Card sidebar and session load, click to visible (2026-12-30)
+
+Surface: Paseo web client (app.paseo.sh, headless Chromium) on one Mac, Paseo 0.23.0, same daemon and data.
+Card: Tinylink "Add rate limiting to POST /shorten" (1 live session, 1 archived). Wide 1700x1000, compact 400x850.
+Before: server/usage.ts and server/archived-sessions.ts from 0f406a2. After: the fix. The other files were the same.
+Blocks alternated before, after, before, after; 3 runs per layout per block, so 6 per cell. Load average 6-14.
+Each run is a fresh page load, left 8 s before the click. Times start at pointerdown, in ms: median (min-max).
+
+sessionRow      card click -> the session row (from the live cache)
+archived        card click -> "Archived · 1" (sessions.archived)
+usage           card click -> the Usage summary (usage.task)
+messageSettled  session click -> first message, sidebar fully loaded 2 s earlier
+messageQuick    session click -> first message, clicked 1 s after its row appeared
+
+                               before                after
+wide     sessionRow         78 (71-84)  ->   107 (75-158)
+wide     archived         4796 (4391-5811)  ->   364 (350-411)
+wide     usage            4844 (4391-5545)  ->   402 (362-530)
+wide     messageSettled    330 (317-1750)  ->   331 (314-345)
+wide     messageQuick     1906 (1784-2581)  ->   329 (315-398)
+compact  sessionRow         84 (63-233)  ->    67 (53-99)
+compact  archived         4707 (4380-4914)  ->   364 (348-382)
+compact  usage            4814 (4513-5148)  ->   390 (372-415)
+compact  messageSettled    330 (316-348)  ->   330 (314-331)
+compact  messageQuick     1866 (1815-2015)  ->   321 (313-334)
+
+Read: the sidebar is complete in about 0.4 s instead of 4.8 s. A session opened while the sidebar was still
+loading shows its first message in about 0.33 s instead of 1.9 s. Opened after the sidebar had loaded, it takes
+about 0.33 s in both versions (two "before" runs took 1.2 and 1.75 s).
+
+Run: node measure.mjs <label> <runs per layout> (needs the Tinylink fixture; the headless browser allows only
+the Flowly plugin). Raw rows: results.jsonl. No screenshots.
+UNRUN: the desktop app window, a physical phone, iOS; a card with many sessions or a long transcript.

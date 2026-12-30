@@ -12,6 +12,7 @@ import type { CommandLog } from "./command-log";
 import { availableModels } from "./summaries";
 import { backgroundWorkspaces, type BackgroundWorkspaces } from "./background-workspace";
 import { daemonRemoveAgent, type RemoveAgent } from "./summarizer-remove";
+import { workspaceAgents } from "./workspace-agents";
 import { validZone } from "../shared/insights";
 import { SUMMARIZER_LABELS, readOnlyConfig, isSummarizer, resolveModel, summaryModelsOf, type SummarySettings } from "../shared/summary";
 import type { Board, Project } from "../shared/model";
@@ -305,18 +306,12 @@ export class WorkflowInsightsService {
       const byWorkspace = new Map(tasks.map((t) => [t.workspaceId, t]));
       const cutoff = this.now() - BACKFILL_DAYS * DAY_MS;
       const agents: { id: string; provider: string; task: (typeof tasks)[number] }[] = [];
-      let cursor: string | undefined;
-      do {
-        const page = await paseo.agents.list({ filter: { includeArchived: true }, page: { limit: 200, cursor } });
-        for (const { agent } of page.entries) {
-          const task = agent.workspaceId ? byWorkspace.get(agent.workspaceId) : undefined;
-          if (!task || isSummarizer(agent as { labels?: Record<string, string> | null })) continue;
-          const touched = Date.parse((agent as { lastActivityAt?: string }).lastActivityAt || agent.updatedAt || agent.createdAt || "");
-          if (Number.isFinite(touched) && touched < cutoff) continue;
-          agents.push({ id: agent.id, provider: String(agent.provider || ""), task });
-        }
-        cursor = page.pageInfo.nextCursor ?? undefined;
-      } while (cursor);
+      for (const agent of await workspaceAgents(paseo, byWorkspace.keys())) {
+        if (isSummarizer(agent as { labels?: Record<string, string> | null })) continue;
+        const touched = Date.parse((agent as { lastActivityAt?: string }).lastActivityAt || agent.updatedAt || agent.createdAt || "");
+        if (Number.isFinite(touched) && touched < cutoff) continue;
+        agents.push({ id: agent.id, provider: String(agent.provider || ""), task: byWorkspace.get(agent.workspaceId!)! });
+      }
       const changes = new Map<string, { at: string; from?: string; to?: string }[]>();
       for (const e of await this.flow.read(projectId).catch(() => [])) {
         if (e.action !== "status_changed") continue;
