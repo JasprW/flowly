@@ -3,7 +3,7 @@ import { actionableEvent, acceptanceOutput, agentCallSchema, compactRead, type A
 import { outputLanguage } from "../shared/ai-language";
 import type { LocaleCode } from "../shared/i18n";
 import { enabledStatuses, laneEnabled, laneName } from "../shared/lanes";
-import type { PaseoApi } from "@getpaseo/client";
+import type { PaseoAgentListOptions, PaseoApi } from "@getpaseo/client";
 import { lastingPaseo } from "./host-paseo";
 import { randomUUID } from "node:crypto";
 import { ideaTitleKey } from "../shared/ideas";
@@ -297,7 +297,8 @@ export class AgentService {
     try {
       do {
         const page = await r.paseo.agents.list({
-          filter: { includeArchived: true },
+          // One workspace's records on Paseo 0.23+; ignored before (PERFORMANCE-SPEC §3.1), so still filtered below.
+          filter: { includeArchived: true, workspaceId: identity.workspaceId } as PaseoAgentListOptions["filter"],
           page: { limit: 200, cursor },
         });
         scanned += page.entries.length;

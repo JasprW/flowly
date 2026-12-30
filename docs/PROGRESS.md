@@ -6,6 +6,26 @@
 
 # Implementation progress
 
+## Card side panel and sessions load slowly (card "任务卡片、session加载慢") — 2026-12-30
+
+- Cause: since Paseo 0.23 (records moved to `paseo.db` on 2026-12-28) an archived-inclusive agent list reads every record for each page and blocks the daemon. This host has 5,637 records, about 70% of them Flowly's own archived background sessions. Flowly scanned all pages when a card opened (archived sessions, usage), every 30 s while it stayed open, every 60 s for the Task chip and on each `flowly_get_task`; other requests, including opening a session, queued behind.
+- Fix: those reads ask per workspace. Contract and before/after numbers: [PERFORMANCE-SPEC](PERFORMANCE-SPEC.md) §3.1.
+- Checks: `sessions.archived-refs` returns the same 381 ids as a full scan; the per-workspace query matched a full scan for all 299 card workspaces, with and without archived sessions; `sessions.tail` 19 ms afterwards. Numbers are daemon-side, over the local connection.
+- Click to visible in the Paseo web client, same card and session, before → after (median of 6, before and after blocks alternated; [evidence](verification/card-session-load-2026-12-30/result.txt)):
+
+  | Click → visible | Wide 1700 px | Compact 400 px |
+  | --- | --- | --- |
+  | card → archived sessions in the sidebar | 4796 → 364 ms | 4707 → 364 ms |
+  | card → usage summary | 4844 → 402 ms | 4814 → 390 ms |
+  | session → first message, sidebar still loading | 1906 → 329 ms | 1866 → 321 ms |
+  | session → first message, sidebar already loaded | 330 → 331 ms | 330 → 330 ms |
+
+- UNRUN: the desktop app window, a physical phone, iOS; Insights pages; a host older than 0.23 (covered by a unit test only).
+- The phone comparison AGENTS.md asks for is missing: no phone was reachable (AndroMeld not running, no adb device). User decision 2026-12-30: merge with it recorded as unrun.
+- PR #150 review: Insights again keeps the models read before a later page fails.
+- Not changed: background sessions are still archived, not deleted (PASEO-0.16-SPEC §3.1), and the existing records stay. Workspace restore still scans the whole host once when a card leaves Done.
+- No tour, tip or heartbeat change: same behaviour, faster.
+
 ## Full detail when zooming on Android (card "图片预览优化") — 2026-12-30
 
 - Android reduces an embedded image to at most 2048 px on its long side, so a zoomed image was blurred. The viewer now opens with that copy, takes the real size from the file header (`client/image-size.ts`) and decodes the full image (`resizeMethod="none"`) over it once the zoom needs more pixels.

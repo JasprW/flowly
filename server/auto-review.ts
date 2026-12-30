@@ -63,6 +63,7 @@ import {
 import { sizeOf, type CardItem, type GuardrailEntry } from "../shared/guardrails";
 import type { BoardStore } from "./store";
 import { isSummarizer } from "../shared/summary";
+import { workspaceAgents } from "./workspace-agents";
 import { CODEX_ANSWERS_PREFIX, questionAnswers, type ExactAnswers, type TurnItem } from "../shared/memory";
 import type { AnsweredQuestions, SessionQuestions } from "./async-questions";
 import { logFailure } from "./error-report";
@@ -468,14 +469,9 @@ export async function readConversation(
   questions: (agentId: string) => SessionQuestions = () => ({ answered: [], known: () => false }),
   claude?: (agentId: string, callId: string) => ReturnType<ExactAnswers>,
 ): Promise<ConversationEntry[] | null> {
-  const ids: string[] = [];
-  let cursor: string | undefined;
+  let ids: string[];
   try {
-    do {
-      const page = await paseo.agents.list({ filter: { includeArchived: true }, page: { limit: 200, cursor } });
-      for (const { agent } of page.entries) if (agent.workspaceId === task.workspaceId && !isSummarizer(agent as { labels?: Record<string, string> | null })) ids.push(agent.id);
-      cursor = page.pageInfo.nextCursor ?? undefined;
-    } while (cursor);
+    ids = (await workspaceAgents(paseo, [task.workspaceId])).filter((a) => !isSummarizer(a)).map((a) => a.id);
   } catch (e) {
     logFailure("Flowly auto review could not list the card's sessions:", e);
     return null;

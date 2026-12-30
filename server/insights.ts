@@ -6,6 +6,7 @@ import type { PaseoApi } from "@getpaseo/client";
 import { lastingPaseo } from "./host-paseo";
 import { backgroundWorkspaces, type BackgroundWorkspaces } from "./background-workspace";
 import { daemonRemoveAgent, type RemoveAgent } from "./summarizer-remove";
+import { workspaceAgents } from "./workspace-agents";
 import type { LocaleCode } from "../shared/i18n";
 import type { BoardStore } from "./store";
 import type { FlowLog } from "./flow-log";
@@ -198,15 +199,10 @@ export class InsightsService {
     if (wanted.size) {
       const workspaces = new Set(tasks.map((t) => t.workspaceId));
       try {
-        let cursor: string | undefined;
-        do {
-          const page = await paseo.agents.list({ filter: { includeArchived: true }, page: { limit: 200, cursor } });
-          for (const { agent } of page.entries) {
-            const model = wanted.has(agent.id) && agent.workspaceId && workspaces.has(agent.workspaceId) ? modelId(agent as Parameters<typeof modelId>[0]) : "";
-            if (model) models.set(agent.id, model);
-          }
-          cursor = page.pageInfo.nextCursor ?? undefined;
-        } while (cursor);
+        await workspaceAgents(paseo, workspaces, (agent) => {
+          const model = wanted.has(agent.id) ? modelId(agent as Parameters<typeof modelId>[0]) : "";
+          if (model) models.set(agent.id, model);
+        });
       } catch {
         // Turns without a model stay under "Unknown model".
       }
@@ -222,15 +218,10 @@ export class InsightsService {
     const models = new Map<string, string>();
     if (!wanted.size) return models;
     try {
-      let cursor: string | undefined;
-      do {
-        const page = await paseo.agents.list({ filter: { includeArchived: true }, page: { limit: 200, cursor } });
-        for (const { agent } of page.entries) {
-          const model = wanted.has(agent.id) && agent.workspaceId && workspaces.has(agent.workspaceId) ? modelId(agent as Parameters<typeof modelId>[0]) : "";
-          if (model) models.set(agent.id, model);
-        }
-        cursor = page.pageInfo.nextCursor ?? undefined;
-      } while (cursor);
+      await workspaceAgents(paseo, workspaces, (agent) => {
+        const model = wanted.has(agent.id) ? modelId(agent as Parameters<typeof modelId>[0]) : "";
+        if (model) models.set(agent.id, model);
+      });
     } catch {
       // Cards whose turns carry no model fall into "other".
     }
@@ -289,19 +280,12 @@ export class InsightsService {
     const agents: (AgentLike & { taskId: string })[] = [];
     const models = new Map<string, string>();
     const running = new Set<string>();
-    let cursor: string | undefined;
-    do {
-      const page = await paseo.agents.list({ filter: { includeArchived: true }, page: { limit: 200, cursor } });
-      for (const { agent } of page.entries) {
-        const taskId = agent.workspaceId ? owner.get(agent.workspaceId) : undefined;
-        if (!taskId) continue;
-        agents.push({ ...(agent as AgentLike), taskId });
-        const model = modelId(agent as Parameters<typeof modelId>[0]);
-        if (model) models.set(agent.id, model);
-        if (agent.status === "running" || agent.status === "initializing") running.add(agent.id);
-      }
-      cursor = page.pageInfo.nextCursor ?? undefined;
-    } while (cursor);
+    for (const agent of await workspaceAgents(paseo, owner.keys())) {
+      agents.push({ ...(agent as AgentLike), taskId: owner.get(agent.workspaceId!)! });
+      const model = modelId(agent as Parameters<typeof modelId>[0]);
+      if (model) models.set(agent.id, model);
+      if (agent.status === "running" || agent.status === "initializing") running.add(agent.id);
+    }
     return { agents, models, running };
   }
 

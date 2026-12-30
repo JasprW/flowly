@@ -142,7 +142,7 @@ Findings:
 
 ### Follow-up: the Task chip's archived scan (phone evaluation, 2026-10-21)
 
-`chips.archived` took 7.3–13.3 s on the phone (avg 8 s, n=4): the scan paged every agent on the host, archived included, and decoded all of it on the JS thread (a round trip of megabytes, after the plugin's first board read). Now `sessions.archived-refs {} → [{ id, workspaceId }]` does the paging on the daemon (locally, cheap) and returns bare ids of archived, non-summarizer sessions in a card's workspace, which is all the chip needs. Measured on the same phone and host: `chips.archived` 0.31–0.46 s (n=4). Unit: `server/archived-sessions.test.ts` (refs), `client/session-chips.test.ts` (fixtures answer the new RPC).
+`chips.archived` took 7.3–13.3 s on the phone (avg 8 s, n=4): the scan paged every agent on the host, archived included, and decoded all of it on the JS thread (a round trip of megabytes, after the plugin's first board read). Now `sessions.archived-refs {} → [{ id, workspaceId }]` does the reading on the daemon (§3.1) and returns bare ids of archived, non-summarizer sessions in a card's workspace, which is all the chip needs. Measured on the same phone and host: `chips.archived` 0.31–0.46 s (n=4). Unit: `server/archived-sessions.test.ts` (refs), `client/session-chips.test.ts` (fixtures answer the new RPC).
 
 Checked and left as is: `board.read.same` (200–700 ms on the phone, mostly the relay round trip; the response is tiny, so it does not load the JS thread) and `board.render` (about 80 ms per board change, also for a two-card lane). A per-card derivation cache keyed by each card's own events and sessions was tried and reverted: no measurable change, so the cost is elsewhere (candidates: the O(events) passes over the 2840 events per board change, the header counts); it needs a profiler run, not a guess.
 
@@ -163,6 +163,24 @@ Native card links now use fresh `sessions.card-board` plus the exact session ref
 The global native chip poll still fetched the complete board on app start, even while the board was not open: 2.11 MB here, plus a 330 KB live session directory. `sessions.chip-board-changed` now serves a read-only projection with its own delta/etag cache: card/project identity and status, open ideas, and each actor's last suggestion/turn-start boundary; no descriptions/history/workpads/artifacts. This response is 144 KB here (93% smaller). Only the native poll uses it; full-board navigation and latest membership checks remain unchanged. Native Next steps freshness rules are unchanged.
 
 Same Samsung cold-start first-chip observations: 17.94/18.548 s before → 15.810/15.409 s after on the original path. A temporary USB direct-path test with the same code was 5.416 s, and was cleaned up: the remaining startup delay is materially tied to the host connection/transport, not something the Flowly query change solved. In the last original-path run Progress was visible at 6.438 s and current Next steps with the chip at 15.409 s; earlier rows were not in that viewport, so no comparable before timing for those rows is claimed. [Contract](NATIVE-SESSION-SPEC.md), [evidence](verification/native-cold-start-2026-10-23/README.md).
+
+### 3.1 Session lists are read per workspace (user report 2026-12-30: card side panel and sessions load slowly)
+
+From Paseo 0.23, a host-wide agent list with `includeArchived` reads every session record Paseo keeps, once per page, and the daemon answers nothing else meanwhile. Flowly's own archived background sessions are part of those records.
+
+- A daemon read that needs archived sessions of known workspaces passes `filter.workspaceId`, one workspace per request (`server/workspace-agents.ts`; several at once are asked 8 at a time). Covers `sessions.archived`, `sessions.archived-refs`, `usage.task`, Insights, workflow insights, the auto review's conversation and the session list of `flowly_get_task`.
+- A host that ignores the filter is recognised by the first answer holding another workspace's session. That listing is then followed to its end as one full scan, so an older host pays no more than before. The one host this cannot tell is one whose every session is in the first workspace asked: it is read up to 9 times, with the same results. Results are always filtered by workspace in Flowly.
+- Do not add a host-wide `includeArchived` list to a path that opens or polls something on screen.
+- Live-only lists (`includeArchived: false`) come from the daemon's memory and stay host-wide.
+
+Measured 2026-12-30 on one Mac (Paseo 0.23.0, 5,637 session records, 299 card workspaces, plugin RPCs over the local connection, p50 of 7), before → after:
+
+| Call | Alone | Fired together, as on card open |
+| --- | --- | --- |
+| `sessions.archived` | 2223 → 20 ms | 8258 → 64 ms |
+| `usage.task` | 2097 → 20 ms | 8276 → 67 ms |
+| `sessions.archived-refs` | 3311 → 288 ms | 8294 → 305 ms |
+| `sessions.read-state` (waits behind the others) | 284 → 2 ms | 951 → 67 ms |
 
 ## 4. Constraints kept
 
