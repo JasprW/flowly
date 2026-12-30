@@ -682,7 +682,7 @@ function TourWindow({
   const keyboardProps = { focusable: true, onKeyDown } as object;
   return (
     <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: space[4] }}>
-      <Pressable accessible={false} importantForAccessibility="no" onPress={onClose} style={{ ...noFocusRing, ...StyleSheet.absoluteFillObject, backgroundColor: "rgba(0,0,0,0.45)" }} />
+      <Pressable accessible={false} importantForAccessibility="no" onPress={onClose} style={[StyleSheet.absoluteFill, noFocusRing, { backgroundColor: "rgba(0,0,0,0.45)" }]} />
       <View
         ref={root}
         accessibilityViewIsModal

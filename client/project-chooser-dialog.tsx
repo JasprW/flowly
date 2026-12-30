@@ -32,10 +32,10 @@ function WideNativeDialog({ open, title, onClose, children }: {
     <NativeModal visible transparent animationType="none" onRequestClose={onClose} statusBarTranslucent>
       <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: space[4] }}>
         <Animated.View pointerEvents={active ? "auto" : "none"} style={[
-          StyleSheet.absoluteFillObject,
+          StyleSheet.absoluteFill,
           { backgroundColor: "rgba(0,0,0,0.55)", opacity: progress },
         ]}>
-          <Pressable accessible={false} importantForAccessibility="no" onPress={onClose} style={{ ...noFocusRing, ...StyleSheet.absoluteFillObject }} />
+          <Pressable accessible={false} importantForAccessibility="no" onPress={onClose} style={[StyleSheet.absoluteFill, noFocusRing]} />
         </Animated.View>
         <Animated.View accessibilityViewIsModal={active} importantForAccessibility={active ? "auto" : "no-hide-descendants"}
           pointerEvents={active ? "auto" : "none"}

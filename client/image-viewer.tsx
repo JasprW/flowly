@@ -4,6 +4,7 @@ import {
   Image,
   Modal as RNModal,
   PanResponder,
+  PixelRatio,
   Platform,
   StyleSheet,
   View,
@@ -15,7 +16,8 @@ import {
 import { IconButton, Label, Notice, font, radius, space, useTheme } from "./ui";
 import { motionDuration, useReduceMotion } from "./motion";
 import { useShortcutBlock } from "./shortcuts";
-import { clampZoom, fitScale, insideImage, layoutScale, toggleZoom, zoomAt, type Point, type Size, type Zoom } from "./image-zoom";
+import { embeddedSize } from "./image-size";
+import { clampZoom, fitScale, fullSizeUri, hasFullSize, insideImage, layoutScale, needsFullSize, toggleZoom, zoomAt, type Point, type Size, type Zoom } from "./image-zoom";
 import { t } from "../shared/i18n";
 
 type ViewerContent = {
@@ -133,6 +135,9 @@ function Stage({
   const reduced = useReduceMotion();
   const [image, setImage] = useState<Size | null>(null);
   const [failed, setFailed] = useState(false);
+  // Android only: the size of the reduced copy it decodes first, and whether the full image is shown over it.
+  const [decoded, setDecoded] = useState<Size | null>(null);
+  const [full, setFull] = useState(false);
   const [motion] = useState(() => ({ scale: new Animated.Value(1), x: new Animated.Value(0), y: new Animated.Value(0) }));
   const zoom = useRef<Zoom>({ scale: 1, x: 0, y: 0 });
   const [openedAt] = useState(() => Date.now());
@@ -150,10 +155,19 @@ function Stage({
       alive = false;
     };
   }, [uri]);
+  const loaded = (shown: Size) => {
+    if (Platform.OS !== "android" || !uri) return measured(shown.width, shown.height);
+    // Android reports the size it decoded; the image's own size is in the file. EXIF may have turned what is shown.
+    const own = embeddedSize(uri) ?? shown;
+    const turned = own.width > own.height !== shown.width > shown.height;
+    setDecoded(shown);
+    measured(turned ? own.height : own.width, turned ? own.width : own.height);
+  };
 
   const laidOut = image ? layoutScale(image) : 1;
   const apply = (next: Zoom, animate = false) => {
     zoom.current = next;
+    if (image && decoded && hasFullSize(image, decoded) && needsFullSize(next.scale, image, decoded, PixelRatio.get())) setFull(true);
     const shown = { ...next, scale: next.scale / laidOut };
     for (const axis of ["scale", "x", "y"] as const) {
       if (animate && !reduced)
@@ -242,7 +256,7 @@ function Stage({
 
   const problem = error || (failed ? t("could not be displayed") : "");
   return (
-    <View {...responder.panHandlers} {...(Platform.OS === "web" ? wheel : {})} style={{ ...StyleSheet.absoluteFillObject, overflow: "hidden", ...(Platform.OS === "web" ? noPageGestures : {}) }}>
+    <View {...responder.panHandlers} {...(Platform.OS === "web" ? wheel : {})} style={[StyleSheet.absoluteFill, { overflow: "hidden" }, Platform.OS === "web" && noPageGestures]}>
       {!!uri && !failed && (
         <Animated.View
           pointerEvents="none"
@@ -256,7 +270,7 @@ function Stage({
                   top: (view.height - image.height * laidOut) / 2,
                   transform: [{ translateX: motion.x }, { translateY: motion.y }, { scale: motion.scale }],
                 }
-              : { ...StyleSheet.absoluteFillObject, opacity: 0 }
+              : [StyleSheet.absoluteFill, { opacity: 0 }]
           }
         >
           <Image
@@ -266,10 +280,24 @@ function Stage({
             style={{ width: "100%", height: "100%" }}
             onLoad={(event) => {
               const source = (event.nativeEvent as { source?: Size }).source;
-              if (source && Platform.OS !== "web") measured(source.width, source.height);
+              if (source && Platform.OS !== "web") loaded(source);
             }}
             onError={() => setFailed(true)}
           />
+          {full && (
+            <Image
+              source={{ uri: fullSizeUri(uri) }}
+              resizeMode="contain"
+              resizeMethod="none"
+              accessible={false}
+              style={StyleSheet.absoluteFill}
+              onError={() => {
+                // The reduced copy stays; without its size the full image is not tried again.
+                setFull(false);
+                setDecoded(null);
+              }}
+            />
+          )}
         </Animated.View>
       )}
       {(!!problem || !image) && (

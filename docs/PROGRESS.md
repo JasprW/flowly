@@ -6,6 +6,26 @@
 
 # Implementation progress
 
+## Full detail when zooming on Android (card "图片预览优化") — 2026-12-30
+
+- Android reduces an embedded image to at most 2048 px on its long side, so a zoomed image was blurred. The viewer now opens with that copy, takes the real size from the file header (`client/image-size.ts`) and decodes the full image (`resizeMethod="none"`) over it once the zoom needs more pixels.
+- Found on the way: `Image.getSize` rejects data URIs on Android; Fresco's bitmap cache ignores the decode mode, so the full image needs its own address (`fullSizeUri`).
+- Limit: over 25 megapixels the reduced copy stays. Android 14 and older cannot draw a bitmap over 100 MB (150 MB on 15). Without the limit the app did not crash in the tests: the shared bitmap pool refused the decode, or React Native caught the draw error, and the viewer kept the reduced copy.
+- Checks, Android 15 emulator, Paseo 0.23.0, isolated daemon, card images: 11 px text is legible in a 4000×3000 PNG, a 6000×4000 JPEG and a 1440×12000 PNG ([full size](verification/image-viewer-2026-12-29/10-android-full-size.png)); 8160×6120 and 9000×9000 open and zoom reduced ([over the limit](verification/image-viewer-2026-12-29/11-android-over-limit.png)). Pinch, drag, double tap, paging right after a 24 MP zoom, backdrop tap and Back work. The 24 MP image adds about 97 MB while zoomed; over 20 open/zoom/close rounds memory rose and fell (native heap 294 to 418, back to 303 MB) with no crash. `embeddedSize` agrees with `sips` on 135 of 135 real and test files. Typecheck and the full suite pass (1734 passed, 6 skipped); web check on Tinylink 29 of 29.
+- Auto review round 1 asked for original pixels over the limit too. User decision: not done; it needs decoding and tiling on the daemon, and none of the 134 attachment images on this machine is over the limit (largest 14.4 megapixels).
+- The user confirmed on their own Android phone (2026-12-30): images open and stay sharp when zoomed.
+- UNRUN: iOS, Android 14 or older, session and artifact images on a phone, EXIF-rotated photos on a device.
+- No tour, tip or heartbeat change: better quality of an existing view.
+
+## Image viewer blank on phones (card "图片预览优化") — 2026-12-30
+
+- Report: on a phone the thumbnails show, but an opened image is only a dark screen, without "Loading…".
+- Cause: the viewer filled the screen with `StyleSheet.absoluteFillObject`. The Paseo 0.23 app runs React Native 0.86.3, which no longer has it; our pinned 0.81.5 types and react-native-web do. The spread of `undefined` left the gesture surface without a height, and its `overflow: "hidden"` cut the image away.
+- Fix: `StyleSheet.absoluteFill` in the viewer and in the backdrops of the welcome tour, project chooser and settings dialogs. `client/host-react-native.test.ts` fails when client code uses the removed name (failed before, passes after).
+- Checks: reproduced and verified on an Android 15 emulator (1080×2340, Paseo 0.23.0 APK, isolated daemon, card images): wide, small and tall image shown; double tap in and out, drag, two-finger pinch, Back, backdrop tap and Close work ([fitted](verification/image-viewer-2026-12-29/07-android-fitted.png), [double tap](verification/image-viewer-2026-12-29/08-android-double-tap.png), [pinch](verification/image-viewer-2026-12-29/09-android-pinch.png)). Typecheck and the full suite pass (1724 passed, 6 skipped). Web check on Tinylink 29/29; earlier runs failed because the plugin was reloaded meanwhile or the script tapped a thumbnail that had not loaded, which `verify.mjs` now waits for.
+- UNRUN: iOS, session and artifact images on a phone (same viewer component), the three dialog backdrops on a tablet.
+- No tour, tip or heartbeat change: a fix of existing behaviour.
+
 ## Older session images refused (card "图片预览优化") — 2026-12-29
 
 - Report: images further up a long session showed `That image is not part of this session.` The files were still there.

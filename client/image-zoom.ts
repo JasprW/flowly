@@ -13,6 +13,26 @@ export function layoutScale(image: Size) {
   return Math.min(1, maxLayoutEdge / Math.max(image.width, image.height));
 }
 
+/** Up to Android 14 a bitmap over 100 MB cannot be drawn; at 4 bytes per pixel this stays just below. */
+const maxFullPixels = 25_000_000;
+/** Whether Android shows a reduced copy (`decoded`) of an image that can be shown at its own size. */
+export function hasFullSize(image: Size, decoded: Size) {
+  return image.width > decoded.width && image.width * image.height <= maxFullPixels;
+}
+
+/** Whether `scale` shows more screen pixels than the reduced copy has. */
+export function needsFullSize(scale: number, image: Size, decoded: Size, pixelRatio: number) {
+  return image.width * scale * pixelRatio > decoded.width;
+}
+
+/**
+ * Android's bitmap cache ignores how an image was decoded, so the same address would return the reduced copy.
+ * Only embedded images are reduced; an extra parameter in the data URI makes another address with the same bytes.
+ */
+export function fullSizeUri(uri: string) {
+  return uri.replace(/^data:([^;,]*)/, "data:$1;size=full");
+}
+
 /** The whole image in view; small images are never upscaled. */
 export function fitScale(image: Size, view: Size) {
   return Math.min(1, view.width / image.width, view.height / image.height);

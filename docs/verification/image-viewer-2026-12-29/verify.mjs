@@ -169,6 +169,8 @@ try {
   await page.getByText('Image reply').last().click();
   const reply = page.getByLabel('Session picture. Open larger').first();
   await reply.waitFor({ timeout: 30000 });
+  // A tap before the thumbnail has loaded does nothing.
+  await reply.locator('img').waitFor({ state: 'attached', timeout: 15000 });
   await page.waitForTimeout(800);
   await reply.click();
   await picture('Session picture').waitFor({ timeout: 5000 });

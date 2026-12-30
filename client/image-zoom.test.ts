@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { clampZoom, fitScale, insideImage, layoutScale, maxScale, toggleZoom, zoomAt } from "./image-zoom";
+import { clampZoom, fitScale, fullSizeUri, hasFullSize, insideImage, layoutScale, maxScale, needsFullSize, toggleZoom, zoomAt } from "./image-zoom";
 
 const view = { width: 1000, height: 800 };
 const large = { width: 4000, height: 2000 };
@@ -49,4 +49,23 @@ test("a very large image is laid out smaller but still zooms to its own size", (
 test("tells the image from the backdrop around it", () => {
   expect(insideImage(fitted, { x: 499, y: 249 }, large)).toBe(true);
   expect(insideImage(fitted, { x: 0, y: 260 }, large)).toBe(false);
+});
+
+test("the full image is decoded only when the reduced copy runs out of pixels", () => {
+  const image = { width: 2268, height: 1643 };
+  const decoded = { width: 1134, height: 821 };
+  expect(hasFullSize(image, decoded)).toBe(true);
+  expect(needsFullSize(360 / 2268, image, decoded, 3)).toBe(false);
+  expect(needsFullSize(1, image, decoded, 3)).toBe(true);
+  expect(hasFullSize(decoded, decoded)).toBe(false);
+});
+
+test("an image whose bitmap Android cannot draw stays reduced", () => {
+  expect(hasFullSize({ width: 5000, height: 5000 }, { width: 1666, height: 1666 })).toBe(true);
+  expect(hasFullSize({ width: 5001, height: 5000 }, { width: 1667, height: 1666 })).toBe(false);
+});
+
+test("the full image has its own address with the same bytes", () => {
+  expect(fullSizeUri("data:image/png;base64,AAAA")).toBe("data:image/png;size=full;base64,AAAA");
+  expect(fullSizeUri("https://example.com/a.png")).toBe("https://example.com/a.png");
 });
