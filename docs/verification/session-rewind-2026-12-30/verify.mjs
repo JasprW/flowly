@@ -155,9 +155,7 @@ try {
 
   await (await ask('CODEX-DONE')).arrow.click();
   await dialogButton('Conversation').click();
-  const done = await until('codex result', async () => (await input.inputValue()).includes('CODEX-DONE') ? 'rewound' : (await page.getByTestId('session-composer').innerText()).split('\n')[0], 15000).catch(String);
-  await page.waitForTimeout(1500);
-  console.log('INFO codex rewind:', (await input.inputValue()) ? 'rewound' : done, JSON.stringify((await page.getByTestId('session-composer').innerText()).slice(0, 200)), JSON.stringify((await texts(codex.id)).slice(-2)).slice(0, 200));
+  await until('codex rewound', async () => (await input.inputValue()).includes('CODEX-DONE') && !(await texts(codex.id)).some((t) => t.includes('CODEX-DONE')), 20000).then(() => check('Codex conversation rewound, text restored', true), (e) => check('Codex conversation rewound, text restored', false, String(e)));
 
   await page.setViewportSize({ width: 400, height: 860 });
   await page.waitForTimeout(1500);

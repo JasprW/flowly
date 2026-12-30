@@ -62,6 +62,7 @@ import {
   turnEventKey,
 } from "./session-state";
 import { sendCardInstruction, workspaceSession } from "./session";
+import { hideMoves as hideMovesEverywhere, movesHidden } from "./hidden-moves";
 import { rewindModes, rewindSession, type RewindMode, type RewindTarget } from "./session-rewind";
 import { useStableCallback } from "./stable";
 import { PendingRequests } from "./session-question";
@@ -517,6 +518,7 @@ function SessionPreviewView({
     !running &&
     !requests.length &&
     hiddenMoves !== suggestion.id &&
+    !movesHidden(suggestion.id) &&
     !(active.lastUserMessageAt && Date.parse(active.lastUserMessageAt) > Date.parse(suggestion.at));
   const pickMove = useStableCallback((move: NextMove) => {
     noteInteraction();
@@ -545,8 +547,9 @@ function SessionPreviewView({
       const text = await rewindSession(paseo, { agentId: sessionId, workspaceId: task.workspaceId }, target, mode);
       toast.show(t("Session rewound"), { variant: "success" });
       if (text !== null) {
-        // The suggestion came from a turn that is gone.
+        // The suggestion came from a turn that is gone: keep it hidden after a reopen and in the native Next chip too.
         hideMoves();
+        if (suggestion) hideMovesEverywhere(suggestion.id);
         flushReport();
         if (!draftBuffer.read().trim()) onDraftChange(sessionId, text);
         if (mounted.current) transcript.current?.jumpToLatest();

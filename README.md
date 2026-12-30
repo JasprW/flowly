@@ -79,7 +79,7 @@ Work an agent discovers along the way (a bug it tripped over, a limitation, the 
 
 Each card has an **Artifacts** list: the documents, links and deliverables it worked from (inputs) and produced (outputs). Agents register them through the board tools as they work; you add, edit or remove your own from the card. Only references are stored; files stay where they are and open in a read-only preview. Every entry shows whether you or an agent added it, and agents can't remove the ones you added.
 
-**Rewind** (Paseo 0.23 and later): press the arrow beside one of your messages in a card's session to return to that point. Depending on the agent you can rewind the conversation, the files it edited, or both; the message's text goes back into the message box.
+**Rewind** (Paseo 0.23 and later): press the arrow beside one of your messages in a card's session to return to that point. Depending on the agent you can rewind the conversation, the files it edited, or both; when the conversation is rewound and the message box is empty, the message's text goes back into it.
 
 **Images in the description**: on the web, paste or drop screenshots and mockups into a card's description (New task or Edit task, up to 8). They show as thumbnails under the description; tap one to view it full screen, zoom in or remove it, on phones too. Flowly keeps a copy with the board, and every session of the card is told where to find them, so agents look at them along with the text.
 
