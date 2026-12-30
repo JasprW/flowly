@@ -3,12 +3,13 @@ import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, use
 import { ActivityIndicator, Animated, Platform, Pressable, View, type ListRenderItemInfo } from "react-native";
 import { FlatList, Icon, ScrollView } from "@getpaseo/plugin/client/react-native";
 import { usePaseo } from "@getpaseo/plugin/client";
-import { Label, Notice, font, message, noFocusRing, radius, space, touch, useTheme, verticalContent, verticalScroll, type Tone } from "./ui";
+import { IconButton, Label, Notice, font, message, noFocusRing, radius, space, touch, useTheme, verticalContent, verticalScroll, type Tone } from "./ui";
 import { activitySummary, groupTranscript, pendingEchoes, recentSessionOutput, type SentEcho, type TranscriptBlock } from "./session-state";
 import { coalescedRefresh, FOLLOW_SLACK, useSessionFollowTail } from "./session-follow";
 import { useSessionTimeline } from "./session-timeline";
 import { HISTORY_MAX } from "../shared/session-tail";
 import { extractImages } from "../shared/images";
+import type { RewindTarget } from "./session-rewind";
 import { SessionImage } from "./session-image";
 import { sentImages } from "./sent-images";
 import { SessionMarkdown } from "./session-content";
@@ -61,6 +62,8 @@ type TranscriptProps = {
   requests: readonly PendingRequest[];
   requestsDisabled: boolean;
   onRespond(request: PendingRequest, reply: PermissionReply): void;
+  /** Rewind to one of the user's messages; absent when this session cannot be rewound (SESSION-PANE-SPEC §8). */
+  onRewind?(target: RewindTarget): void;
   /** The composer's keyboard lift (native driver, negative = up); the transcript moves with it. */
   lift: Animated.AnimatedInterpolation<number> | Animated.AnimatedMultiplication<number>;
   /** The settled lift, for reaching the oldest output while the keyboard is up. */
@@ -97,6 +100,7 @@ function SessionTranscriptView({
   requests,
   requestsDisabled,
   onRespond,
+  onRewind,
   lift,
   inset,
   onStreamError,
@@ -196,14 +200,27 @@ function SessionTranscriptView({
   });
 
   const lastKey = blocks.at(-1)?.key;
+  const rewindTo = useStableCallback((entry: OutputEntry) => {
+    const recorded = loaded?.entries.find(({ item }) => item.type.includes("user") && (item.messageId ?? item.clientMessageId) === entry.messageId);
+    if (!loaded || !recorded || !entry.messageId) return;
+    const before = recorded.seqStart === undefined ? null : { epoch: loaded.epoch, seq: recorded.seqStart - 1 };
+    onRewind?.({ messageId: entry.messageId, text: entry.text, clipped: !!recorded.item.clipped, before });
+  });
+  const rewindable = !!onRewind;
   const renderBlock = useCallback(
     (block: TranscriptBlock) =>
       block.kind === "activity" ? (
         <ActivityBlock block={block} live={live && block.key === lastKey} />
       ) : (
-        <TranscriptEntry entry={block.entry} taskId={taskId} agentId={agentId} />
+        <TranscriptEntry
+          entry={block.entry}
+          taskId={taskId}
+          agentId={agentId}
+          // A message still being sent has no record to return to.
+          onRewind={rewindable && block.entry.messageId && !waiting.some((e) => e.messageId === block.entry.messageId) ? rewindTo : undefined}
+        />
       ),
-    [live, lastKey, taskId, agentId],
+    [live, lastKey, taskId, agentId, rewindable, waiting],
   );
   const renderItem = useCallback(({ item }: ListRenderItemInfo<TranscriptBlock>) => renderBlock(item), [renderBlock]);
 
@@ -414,17 +431,24 @@ type OutputEntry = ReturnType<typeof recentSessionOutput>[number];
 const sameEntry = (a: OutputEntry, b: OutputEntry) =>
   a === b || (a.key === b.key && a.text === b.text && a.author === b.author && a.messageId === b.messageId);
 
+/** The free space left of the user's messages; the rewind button sits in it. */
+const rewindRoom = space[6] + space[2];
+
 /** One transcript entry: your message as a bubble, the agent's reply as markdown. Also the welcome tour's sample session. */
 export const TranscriptEntry = memo(function TranscriptEntry({
   entry,
   taskId,
   agentId,
+  onRewind,
 }: {
   entry: OutputEntry;
   taskId: string;
   agentId: string;
+  onRewind?(entry: OutputEntry): void;
 }) {
   const { colors } = useTheme();
+  const [pointed, setPointed] = useState(false);
+  const [focused, setFocused] = useState(false);
   const { text, images } = useMemo(
     () => (entry.author === "You" || entry.author === "Agent" ? extractImages(entry.text) : { text: entry.text, images: [] }),
     [entry.author, entry.text],
@@ -437,19 +461,35 @@ export const TranscriptEntry = memo(function TranscriptEntry({
   if (entry.author === "You" && !text && !pictures.length) return null;
   if (entry.author === "You")
     return (
-      <View style={{ alignItems: "flex-end", paddingLeft: space[6] + space[2], gap: space[1.5] }}>
+      <View
+        style={{ alignItems: "flex-end", paddingLeft: rewindRoom, gap: space[1.5] }}
+        onPointerEnter={onRewind && !touch ? () => setPointed(true) : undefined}
+        onPointerLeave={onRewind && !touch ? () => setPointed(false) : undefined}
+      >
         {!!text && (
-          <View
-            accessibilityLabel={t("You")}
-            style={{
-              maxWidth: "100%",
-              paddingHorizontal: space[3],
-              paddingVertical: space[2],
-              borderRadius: radius.xl,
-              backgroundColor: colors.surface2,
-            }}
-          >
-            <Label size={font.base}>{text}</Label>
+          <View style={{ flexDirection: "row", alignItems: "flex-end", maxWidth: "100%", ...(onRewind ? { marginLeft: -rewindRoom } : {}) }}>
+            {onRewind && (
+              <View
+                onFocus={() => setFocused(true)}
+                onBlur={() => setFocused(false)}
+                style={{ width: rewindRoom, flexShrink: 0, opacity: touch || pointed || focused ? 1 : 0 }}
+              >
+                <IconButton icon="Undo2" size={touch ? rewindRoom : 28} label={t("Rewind to this message")} onPress={() => onRewind(entry)} />
+              </View>
+            )}
+            <View
+              accessibilityLabel={t("You")}
+              style={{
+                flexShrink: 1,
+                minWidth: 0,
+                paddingHorizontal: space[3],
+                paddingVertical: space[2],
+                borderRadius: radius.xl,
+                backgroundColor: colors.surface2,
+              }}
+            >
+              <Label size={font.base}>{text}</Label>
+            </View>
           </View>
         )}
         {pictures.length > 0 && <View style={{ width: "100%", alignItems: "flex-end", gap: space[1.5] }}>{pictures}</View>}
@@ -468,7 +508,7 @@ export const TranscriptEntry = memo(function TranscriptEntry({
       <Label muted size={font.md}>{entry.text}</Label>
     </View>
   );
-}, (a, b) => a.taskId === b.taskId && a.agentId === b.agentId && sameEntry(a.entry, b.entry));
+}, (a, b) => a.taskId === b.taskId && a.agentId === b.agentId && a.onRewind === b.onRewind && sameEntry(a.entry, b.entry));
 
 /**
  * Consecutive thinking and tool calls, collapsed by default to one summary

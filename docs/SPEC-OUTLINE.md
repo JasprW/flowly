@@ -1,5 +1,7 @@
 # Paseo Kanban Plugin：Spec 大纲与路线图
 
+2026-12-30 会话回滚（已实现）：侧栏会话里可回到自己的某条消息，按 provider 支持回滚对话、文件或两者；需要 Paseo 0.23+。[SESSION-PANE-SPEC](SESSION-PANE-SPEC.md) §8。
+
 2026-12-29 全屏看图层（已实现）：卡片描述图片、会话图片、图片类产物共用一个无边框的看图层，支持滚轮、双指、双击、按钮缩放和拖动，取代弹框。[IMAGE-VIEWER-SPEC](IMAGE-VIEWER-SPEC.md)。
 
 2026-12-30 Paseo 0.23 SDK 取代本地连接（已实现）：恢复 workspace 与会话、清除原生已读标记、删除临时会话在 0.23+ 走 SDK，旧宿主保留短期本地连接。[PASEO-0.23-SPEC](PASEO-0.23-SPEC.md)。

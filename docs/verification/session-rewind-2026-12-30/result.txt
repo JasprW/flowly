@@ -1,0 +1,25 @@
+PASS fixture file edited 
+PASS arrow shows only while pointing 0 -> 1
+PASS Claude offers three modes 
+PASS files rewind restores the file 
+PASS files rewind keeps conversation and box 
+PASS conversation rewind removes the turn 
+PASS message text is back in the box 
+PASS session timeline lost the turn, kept the earlier one 
+PASS dialog says the turn stops 
+PASS running turn stopped and removed 
+PASS typed text is kept typed meanwhile
+PASS a clipped message comes back whole 12065 of 12065
+INFO codex: the account had reached its usage limit, so the session holds the message and an error instead of a reply
+PASS Codex offers the conversation only 
+PASS cancel changes nothing 
+INFO codex rewind: rewound "Use no tools. Reply only CODEX-DONE.\nGPT-6.2-Sol\nhigh\nFull Access" []
+PASS compact dialog 
+PASS page errors 
+PASS cleanup {"sessions":2,"workspace":true} card left: false d8779836-e08d-4e9a-b172-0f6a59d38bbc wks_c2f08936fdadbbdd
+ALL PASSED
+
+Paseo 0.23.0, web client (1700 px and 400 px wide), Tinylink fixture; uncommitted tree on b0da984.
+npm run typecheck: exit 0. Vitest in three shards: exit 0, 1730 passed, 6 skipped.
+UNRUN: a physical phone; a host older than 0.23 (unit test only); a refused rewind and its error text in the UI; "Both" pressed live;
+OpenCode, Pi and OMP.
