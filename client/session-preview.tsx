@@ -62,6 +62,8 @@ import {
   turnEventKey,
 } from "./session-state";
 import { sendCardInstruction, workspaceSession } from "./session";
+import { hideMoves as hideMovesEverywhere, movesHidden } from "./hidden-moves";
+import { rewindModes, rewindSession, type RewindMode, type RewindTarget } from "./session-rewind";
 import { useStableCallback } from "./stable";
 import { PendingRequests } from "./session-question";
 import { NextMoves } from "./next-moves";
@@ -81,6 +83,8 @@ import { copyIdEntries } from "./session-copy";
 /** Composer text area: vertical padding and the one-line height (20 px line). */
 const inputPad = 4;
 const inputMin = 20 + 2 * inputPad;
+
+const rewindIcon: Record<RewindMode, string> = { conversation: "MessageSquare", files: "FileText", both: "Layers" };
 
 type SessionPreviewProps = Parameters<typeof SessionPreviewView>[0];
 
@@ -219,6 +223,7 @@ function SessionPreviewView({
     [focused, setFocused] = useState(false),
     [confirmArchive, setConfirmArchive] = useState(false),
     [renaming, setRenaming] = useState(false),
+    [rewindTarget, setRewindTarget] = useState<RewindTarget | null>(null),
     [chipMenu, setChipMenu] = useState<ChipMenuId | null>(null);
   useShortcutBlock(focused);
   const focusedRef = useRef(false);
@@ -513,6 +518,7 @@ function SessionPreviewView({
     !running &&
     !requests.length &&
     hiddenMoves !== suggestion.id &&
+    !movesHidden(suggestion.id) &&
     !(active.lastUserMessageAt && Date.parse(active.lastUserMessageAt) > Date.parse(suggestion.at));
   const pickMove = useStableCallback((move: NextMove) => {
     noteInteraction();
@@ -530,6 +536,28 @@ function SessionPreviewView({
   const hideMoves = useStableCallback(() => {
     if (suggestion) setHiddenMoves(suggestion.id);
   });
+  const modes = rewindModes(paseo, active);
+  const askRewind = useStableCallback((target: RewindTarget) => {
+    noteInteraction();
+    setRewindTarget(target);
+  });
+  const rewind = (target: RewindTarget, mode: RewindMode) => {
+    setRewindTarget(null);
+    void perform(async () => {
+      const text = await rewindSession(paseo, { agentId: sessionId, workspaceId: task.workspaceId }, target, mode);
+      toast.show(t("Session rewound"), { variant: "success" });
+      if (text !== null) {
+        // The suggestion came from a turn that is gone: keep it hidden after a reopen and in the native Next chip too.
+        hideMoves();
+        if (suggestion) hideMovesEverywhere(suggestion.id);
+        flushReport();
+        if (!draftBuffer.read().trim()) onDraftChange(sessionId, text);
+        if (mounted.current) transcript.current?.jumpToLatest();
+        transcript.current?.refresh();
+      }
+      await current.refetch();
+    });
+  };
   const tone = state ? sessionTone(colors, state, !!attention?.unread) : colors.foregroundMuted;
   const canSend = canWrite && (!!draft.trim() || attachments.length > 0);
   // Paseo parity: a running session with an empty composer shows Stop.
@@ -1023,6 +1051,7 @@ function SessionPreviewView({
         requests={requests}
         requestsDisabled={!canWrite || busy}
         onRespond={respond}
+        onRewind={modes.length ? askRewind : undefined}
         lift={keyboard.translate}
         inset={keyboard.inset}
         onStreamError={setError}
@@ -1077,6 +1106,30 @@ function SessionPreviewView({
           onClose={() => setRenaming(false)}
         />
       )}
+      <Modal
+        open={!!rewindTarget && visible}
+        title={t("Rewind to this message?")}
+        onOpenChange={(open) => {
+          if (!open) setRewindTarget(null);
+        }}
+      >
+        <Modal.Content>
+          <Theme.Provider value={theme}>
+            <Label size={font.base}>
+              {running ? t("This stops the current turn and cannot be undone.") : t("This cannot be undone.")}
+              {modes.some((mode) => mode !== "conversation") ? ` ${t("Rewinding files also discards later changes to them by you or other sessions.")}` : ""}
+            </Label>
+            <Actions>
+              <Button quiet onPress={() => setRewindTarget(null)}>{t("Cancel")}</Button>
+              {modes.map((mode) => (
+                <Button key={mode} icon={rewindIcon[mode]} disabled={!canWrite} onPress={() => rewindTarget && rewind(rewindTarget, mode)}>
+                  {mode === "conversation" ? t("Conversation") : mode === "files" ? t("Files") : t("Both")}
+                </Button>
+              ))}
+            </Actions>
+          </Theme.Provider>
+        </Modal.Content>
+      </Modal>
       <Modal
         open={confirmArchive && visible}
         title={t("Archive running session?")}

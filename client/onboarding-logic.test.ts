@@ -32,7 +32,7 @@ test("tour paging stays inside the pages", () => {
 });
 
 describe("tips", () => {
-  const none: TipFacts = { hasCard: false, needsYou: false, openIdea: false, movedToFinished: false, hasArtifact: false, hasAgentTag: false, agentQuestion: false, olderHidden: false, nextMove: false, hasTicket: false, noConnection: false, projectTabs: false, hasWorkpad: false, busyBoard: false, hasSubagent: false, workflowSuggestion: false, crowdedAttention: false, fullSidebar: false, cardOpen: false, cardWithSession: false, hasSummary: false, skillDraft: false, searchable: false, reviewShown: false, reviewNeedsYou: false, learnedGuideline: false, laneSwipe: false, imageInput: false, sessionComposerFill: false };
+  const none: TipFacts = { hasCard: false, needsYou: false, openIdea: false, movedToFinished: false, hasArtifact: false, hasAgentTag: false, agentQuestion: false, olderHidden: false, nextMove: false, hasTicket: false, noConnection: false, projectTabs: false, hasWorkpad: false, busyBoard: false, hasSubagent: false, workflowSuggestion: false, crowdedAttention: false, fullSidebar: false, cardOpen: false, cardWithSession: false, hasSummary: false, skillDraft: false, searchable: false, reviewShown: false, reviewNeedsYou: false, learnedGuideline: false, laneSwipe: false, imageInput: false, sessionComposerFill: false, sessionRewind: false };
   test("card-images shows once on web with a card open that has no images, before the connectors tip (CARD-IMAGES-SPEC §6)", () => {
     expect(nextTip({ tipsSeen: [], facts: { ...none, cardOpen: true }, blocked: false })).toBe("connectors");
     expect(nextTip({ tipsSeen: [], facts: { ...none, cardOpen: true, imageInput: true }, blocked: false })).toBe("card-images");
@@ -42,7 +42,7 @@ describe("tips", () => {
     expect(nextTip({ tipsSeen: [], facts: none, blocked: false })).toBeNull();
   });
   test("one tip at a time, waiting-for-you first", () => {
-    const facts = { hasCard: true, needsYou: true, openIdea: true, movedToFinished: false, hasArtifact: true, hasAgentTag: true, agentQuestion: false, olderHidden: false, nextMove: false, hasTicket: false, noConnection: false, projectTabs: false, hasWorkpad: false, busyBoard: false, hasSubagent: false, workflowSuggestion: false, crowdedAttention: false, fullSidebar: false, cardOpen: false, cardWithSession: false, hasSummary: false, skillDraft: false, searchable: false, reviewShown: false, reviewNeedsYou: false, learnedGuideline: false, laneSwipe: false, imageInput: false, sessionComposerFill: false };
+    const facts = { hasCard: true, needsYou: true, openIdea: true, movedToFinished: false, hasArtifact: true, hasAgentTag: true, agentQuestion: false, olderHidden: false, nextMove: false, hasTicket: false, noConnection: false, projectTabs: false, hasWorkpad: false, busyBoard: false, hasSubagent: false, workflowSuggestion: false, crowdedAttention: false, fullSidebar: false, cardOpen: false, cardWithSession: false, hasSummary: false, skillDraft: false, searchable: false, reviewShown: false, reviewNeedsYou: false, learnedGuideline: false, laneSwipe: false, imageInput: false, sessionComposerFill: false, sessionRewind: false };
     expect(nextTip({ tipsSeen: [], facts, blocked: false })).toBe("needs-you");
     expect(nextTip({ tipsSeen: ["needs-you"], facts, blocked: false })).toBe("first-idea");
     expect(nextTip({ tipsSeen: ["needs-you", "first-idea"], facts, blocked: false })).toBe("first-artifact");
@@ -241,7 +241,7 @@ describe("tour setup (ONBOARDING-SETUP-SPEC)", () => {
     expect(settingsHintDue({ tipsSeen: ["settings-entry"], tourClosed: true, blocked: false })).toBe(false);
   });
   test("the settings callout is never a banner tip", () => {
-    const facts: Array<keyof TipFacts> = ["hasCard", "needsYou", "openIdea", "movedToFinished", "hasArtifact", "hasAgentTag", "agentQuestion", "olderHidden", "nextMove", "hasTicket", "noConnection", "projectTabs", "hasWorkpad", "busyBoard", "hasSubagent", "workflowSuggestion", "crowdedAttention", "fullSidebar", "cardOpen", "cardWithSession", "hasSummary", "skillDraft", "searchable", "reviewShown", "reviewNeedsYou", "learnedGuideline", "laneSwipe", "imageInput", "sessionComposerFill"];
+    const facts: Array<keyof TipFacts> = ["hasCard", "needsYou", "openIdea", "movedToFinished", "hasArtifact", "hasAgentTag", "agentQuestion", "olderHidden", "nextMove", "hasTicket", "noConnection", "projectTabs", "hasWorkpad", "busyBoard", "hasSubagent", "workflowSuggestion", "crowdedAttention", "fullSidebar", "cardOpen", "cardWithSession", "hasSummary", "skillDraft", "searchable", "reviewShown", "reviewNeedsYou", "learnedGuideline", "laneSwipe", "imageInput", "sessionComposerFill", "sessionRewind"];
     const all = Object.fromEntries(facts.map((k) => [k, true])) as unknown as TipFacts;
     const seen: string[] = [];
     for (let tip = nextTip({ tipsSeen: seen, facts: all, blocked: false }); tip; tip = nextTip({ tipsSeen: seen, facts: all, blocked: false })) seen.push(tip);
@@ -293,7 +293,7 @@ describe("Built in demo autoplay (ONBOARDING-SETUP-SPEC §3)", () => {
 });
 
 test("auto-review tip: shown once when a card shows a review state, after next moves and before the workpad tip", () => {
-  const none: TipFacts = { hasCard: false, needsYou: false, openIdea: false, movedToFinished: false, hasArtifact: false, hasAgentTag: false, agentQuestion: false, olderHidden: false, nextMove: false, hasTicket: false, noConnection: false, projectTabs: false, hasWorkpad: false, busyBoard: false, hasSubagent: false, workflowSuggestion: false, crowdedAttention: false, fullSidebar: false, cardOpen: false, cardWithSession: false, hasSummary: false, skillDraft: false, searchable: false, reviewShown: false, reviewNeedsYou: false, learnedGuideline: false, laneSwipe: false, imageInput: false, sessionComposerFill: false };
+  const none: TipFacts = { hasCard: false, needsYou: false, openIdea: false, movedToFinished: false, hasArtifact: false, hasAgentTag: false, agentQuestion: false, olderHidden: false, nextMove: false, hasTicket: false, noConnection: false, projectTabs: false, hasWorkpad: false, busyBoard: false, hasSubagent: false, workflowSuggestion: false, crowdedAttention: false, fullSidebar: false, cardOpen: false, cardWithSession: false, hasSummary: false, skillDraft: false, searchable: false, reviewShown: false, reviewNeedsYou: false, learnedGuideline: false, laneSwipe: false, imageInput: false, sessionComposerFill: false, sessionRewind: false };
   const facts = { ...none, reviewShown: true, hasWorkpad: true, nextMove: true };
   expect(nextTip({ tipsSeen: [], facts, blocked: false })).toBe("next-move");
   expect(nextTip({ tipsSeen: ["next-move"], facts, blocked: false })).toBe("auto-review");
@@ -303,7 +303,7 @@ test("auto-review tip: shown once when a card shows a review state, after next m
 
 
 test("review-needs-you tip: shown once when a card shows Review needs you, after next moves and before the auto-review tip", () => {
-  const none: TipFacts = { hasCard: false, needsYou: false, openIdea: false, movedToFinished: false, hasArtifact: false, hasAgentTag: false, agentQuestion: false, olderHidden: false, nextMove: false, hasTicket: false, noConnection: false, projectTabs: false, hasWorkpad: false, busyBoard: false, hasSubagent: false, workflowSuggestion: false, crowdedAttention: false, fullSidebar: false, cardOpen: false, cardWithSession: false, hasSummary: false, skillDraft: false, searchable: false, reviewShown: false, reviewNeedsYou: false, learnedGuideline: false, laneSwipe: false, imageInput: false, sessionComposerFill: false };
+  const none: TipFacts = { hasCard: false, needsYou: false, openIdea: false, movedToFinished: false, hasArtifact: false, hasAgentTag: false, agentQuestion: false, olderHidden: false, nextMove: false, hasTicket: false, noConnection: false, projectTabs: false, hasWorkpad: false, busyBoard: false, hasSubagent: false, workflowSuggestion: false, crowdedAttention: false, fullSidebar: false, cardOpen: false, cardWithSession: false, hasSummary: false, skillDraft: false, searchable: false, reviewShown: false, reviewNeedsYou: false, learnedGuideline: false, laneSwipe: false, imageInput: false, sessionComposerFill: false, sessionRewind: false };
   const facts = { ...none, reviewShown: true, reviewNeedsYou: true, nextMove: true };
   expect(nextTip({ tipsSeen: [], facts, blocked: false })).toBe("next-move");
   expect(nextTip({ tipsSeen: ["next-move"], facts, blocked: false })).toBe("review-needs-you");
@@ -313,7 +313,7 @@ test("review-needs-you tip: shown once when a card shows Review needs you, after
 });
 
 test("first-guardrail tip: shown once when the project learned a guideline, right after the auto-review tip and before the workpad tip", () => {
-  const none: TipFacts = { hasCard: false, needsYou: false, openIdea: false, movedToFinished: false, hasArtifact: false, hasAgentTag: false, agentQuestion: false, olderHidden: false, nextMove: false, hasTicket: false, noConnection: false, projectTabs: false, hasWorkpad: false, busyBoard: false, hasSubagent: false, workflowSuggestion: false, crowdedAttention: false, fullSidebar: false, cardOpen: false, cardWithSession: false, hasSummary: false, skillDraft: false, searchable: false, reviewShown: false, reviewNeedsYou: false, learnedGuideline: false, laneSwipe: false, imageInput: false, sessionComposerFill: false };
+  const none: TipFacts = { hasCard: false, needsYou: false, openIdea: false, movedToFinished: false, hasArtifact: false, hasAgentTag: false, agentQuestion: false, olderHidden: false, nextMove: false, hasTicket: false, noConnection: false, projectTabs: false, hasWorkpad: false, busyBoard: false, hasSubagent: false, workflowSuggestion: false, crowdedAttention: false, fullSidebar: false, cardOpen: false, cardWithSession: false, hasSummary: false, skillDraft: false, searchable: false, reviewShown: false, reviewNeedsYou: false, learnedGuideline: false, laneSwipe: false, imageInput: false, sessionComposerFill: false, sessionRewind: false };
   expect(nextTip({ tipsSeen: [], facts: none, blocked: false })).toBeNull();
   const facts = { ...none, reviewShown: true, learnedGuideline: true, hasWorkpad: true };
   expect(nextTip({ tipsSeen: [], facts, blocked: false })).toBe("auto-review");
@@ -329,13 +329,22 @@ test("the retired memory-candidate and review-suggest tips are gone", () => {
 });
 
 test("session-composer-fill: shown once on a 0.16 host with a card session, after session-history and before sidebar-order", () => {
-  const none: TipFacts = { hasCard: false, needsYou: false, openIdea: false, movedToFinished: false, hasArtifact: false, hasAgentTag: false, agentQuestion: false, olderHidden: false, nextMove: false, hasTicket: false, noConnection: false, projectTabs: false, hasWorkpad: false, busyBoard: false, hasSubagent: false, workflowSuggestion: false, crowdedAttention: false, fullSidebar: false, cardOpen: false, cardWithSession: false, hasSummary: false, skillDraft: false, searchable: false, reviewShown: false, reviewNeedsYou: false, learnedGuideline: false, laneSwipe: false, imageInput: false, sessionComposerFill: false };
+  const none: TipFacts = { hasCard: false, needsYou: false, openIdea: false, movedToFinished: false, hasArtifact: false, hasAgentTag: false, agentQuestion: false, olderHidden: false, nextMove: false, hasTicket: false, noConnection: false, projectTabs: false, hasWorkpad: false, busyBoard: false, hasSubagent: false, workflowSuggestion: false, crowdedAttention: false, fullSidebar: false, cardOpen: false, cardWithSession: false, hasSummary: false, skillDraft: false, searchable: false, reviewShown: false, reviewNeedsYou: false, learnedGuideline: false, laneSwipe: false, imageInput: false, sessionComposerFill: false, sessionRewind: false };
   expect(nextTip({ tipsSeen: [], facts: none, blocked: false })).toBe(null);
   const facts = { ...none, sessionComposerFill: true, cardWithSession: true, projectTabs: true };
   expect(nextTip({ tipsSeen: [], facts, blocked: false })).toBe("session-history");
   expect(nextTip({ tipsSeen: ["session-history"], facts, blocked: false })).toBe("session-composer-fill");
   expect(nextTip({ tipsSeen: ["session-history", "session-composer-fill"], facts, blocked: false })).toBe("project-menu");
   expect(nextTip({ tipsSeen: ["session-history"], facts, blocked: true })).toBe(null);
-  expect(nextTip({ tipsSeen: ["session-history"], facts: { ...facts, sessionComposerFill: false }, blocked: false })).toBe("project-menu");
+  expect(nextTip({ tipsSeen: ["session-history"], facts: { ...facts, sessionComposerFill: false, sessionRewind: false }, blocked: false })).toBe("project-menu");
   expect(nextTip({ tipsSeen: ["session-history", "composer-controls"], facts, blocked: false })).toBe("session-composer-fill");
+});
+
+test("session-rewind: shown once with an open card whose session can be rewound, after session-history", () => {
+  const none = Object.fromEntries(["hasCard", "needsYou", "cardWithSession", "fullSidebar"].map((key) => [key, false])) as unknown as TipFacts;
+  const facts = { ...none, cardWithSession: true, sessionRewind: true, fullSidebar: true };
+  expect(nextTip({ tipsSeen: [], facts, blocked: false })).toBe("session-history");
+  expect(nextTip({ tipsSeen: ["session-history"], facts, blocked: false })).toBe("session-rewind");
+  expect(nextTip({ tipsSeen: ["session-history", "session-rewind"], facts, blocked: false })).toBe("sidebar-order");
+  expect(nextTip({ tipsSeen: ["session-history"], facts: { ...facts, sessionRewind: false }, blocked: false })).toBe("sidebar-order");
 });

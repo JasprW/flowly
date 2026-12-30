@@ -46,6 +46,8 @@ test("tail clips long messages and reasoning", () => {
     { item: { type: "reasoning", text: "r".repeat(TAIL_REASONING_MAX + 50) } },
   ]);
   expect(message.item.text).toHaveLength(TAIL_TEXT_MAX);
+  expect(message.item.clipped).toBe(true);
+  expect(slimTimeline([{ item: { type: "user_message", text: "a".repeat(TAIL_TEXT_MAX) } }])[0].item).not.toHaveProperty("clipped");
   expect(message.item.text!.endsWith("…")).toBe(true);
   expect(reasoning.item.text).toHaveLength(TAIL_REASONING_MAX);
 });

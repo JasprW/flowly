@@ -149,6 +149,7 @@ import { reviewLabel } from "./task-review";
 import { visibleReview } from "../shared/auto-review";
 
 import { chipClient } from "./native-chips";
+import { rewindModes } from "./session-rewind";
 import { composersOf } from "./host-support";
 
 /** One-time tip texts (ONBOARDING-SPEC §5). */
@@ -182,6 +183,7 @@ const tipText: Record<TipId, (compact?: boolean) => string> = {
   "attention-dismiss": () => t("Not ready to decide? Dismiss a card from Attention. It comes back when something new happens."),
   "sidebar-order": () => t("Arrange an open card your way: reorder its sections and choose which start open in Settings → Cards → Card sidebar."),
   "session-history": () => t("A session's output now starts at the beginning of its current turn. Press Load earlier at the top to read further back."),
+  "session-rewind": () => t("Go back to an earlier point in a session: press the arrow beside one of your messages."),
   "settings-entry": () => t("Turn features on or off and change settings here."),
   "review-needs-you": () => t("When a review finds something only you can do, the card stays in In review and Attention says what to do."),
   "auto-review": () => t("Open the card for review results; choose the review model and reasoning in Settings → Models."),
@@ -1269,6 +1271,7 @@ function BoardContent(
           hasSubagent: projectHasSubagent,
           crowdedAttention: attention.length >= 3 && dismissedAttention.length === 0,
           cardWithSession: !!task && !!cardIndex.agentsByWorkspace.get(task.workspaceId)?.length,
+          sessionRewind: !!task && !!cardIndex.agentsByWorkspace.get(task.workspaceId)?.some((a) => rewindModes(paseo, a).length > 0),
           fullSidebar: !!task && !!currentDetail && (!!currentDetail.artifacts.length || !!currentDetail.ideas.length),
           hasSummary: !task && !!summaries.data?.latest.some((e) => projectTasks.some((x) => x.id === e.taskId)),
           workflowSuggestion: features.insights && workflowTipDue && !!workflowView.data?.findings.some((f) => f.status === "open" && !(f.target === "skill" && f.skill)),
