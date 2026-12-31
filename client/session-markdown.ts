@@ -179,7 +179,23 @@ export type InlinePart = {
   text: string;
   kind: "text" | "bold" | "italic" | "code" | "link";
   url?: string;
+  /** Marks around the part that its `kind` does not name (code in a link label, a link in bold). */
+  bold?: boolean;
+  italic?: boolean;
+  code?: boolean;
 };
+type Marks = Omit<InlinePart, "text" | "kind">;
+function inlinePart(text: string, { url, code, bold, italic }: Marks): InlinePart {
+  const kind = url !== undefined ? "link" : code ? "code" : bold ? "bold" : italic ? "italic" : "text";
+  return {
+    text,
+    kind,
+    ...(url !== undefined && { url }),
+    ...(code && kind !== "code" && { code }),
+    ...(bold && kind !== "bold" && { bold }),
+    ...(italic && kind !== "italic" && { italic }),
+  };
+}
 // Keep intraword underscores literal, including beside other underscores.
 function wordChar(char: string | undefined) {
   return (
@@ -187,15 +203,115 @@ function wordChar(char: string | undefined) {
     (char === "_" || !/[\s\p{P}!-\/:-@[-^`{-~]/u.test(char))
   );
 }
-export function parseSessionInline(text: string): InlinePart[] {
-  const pattern =
-    /`([^`\n]+)`|\*\*([^*\n]+)\*\*|__([^_\n]+)__|\[([^\]\n]+)\]\((?:<([^>\n]+)>|((?:[^\s()]|\([^\s()]*\))+))(?:\s+"[^"\n]*")?\)|<(https?:\/\/[^\s<>]+)>|(https?:\/\/[^\s<>]*[^\s<>.,;:!?)\]'"*_])|\*([^*\n]+)\*|_([^_\n]+)_/g;
-  const parts: InlinePart[] = [];
+const codeSpan = "`([^`\\n]+)`";
+// The label may hold one level of brackets.
+const markdownLink =
+  String.raw`\[((?:[^[\]\n]|\[[^[\]\n]*\])+)\]\((?:<([^>\n]+)>|((?:[^\s()]|\([^\s()]*\))+))(?:\s+"[^"\n]*")?\)`;
+const angleUrl = String.raw`<(https?:\/\/[^\s<>]+)>`;
+// Only CJK sentence punctuation and brackets end a bare URL: 。「」，！？：；（）and the like.
+// Other characters in those blocks (々, ＋, ＃) belong to the URL.
+const wideStops = String.raw`—‘’“”…\u3001\u3002\u3008-\u3011\u3014-\u301b\u301d-\u301f\uff01\uff02\uff08\uff09\uff0c\uff1a\uff1b\uff1f\uff3b\uff3d\uff5b\uff5d\uff61-\uff64`;
+const urlEnds = String.raw`\s<>${wideStops}`;
+const bareUrl = (stops: string) =>
+  String.raw`https?:\/\/[^${stops}${urlEnds}]*[^.,;:!?)\]'"*_${urlEnds}]`;
+// Code, links and URLs, whose own * and _ are text. A bare URL is group 6.
+const atoms = new RegExp([codeSpan, markdownLink, angleUrl, `(${bareUrl("")})`].join("|"), "g");
+// A * that may still belong to the URL around it, as in q=foo*bar or src/**/x.
+const urlGoesOn = /^(?:[A-Za-z0-9\/?#&=%+~_-]|\.[A-Za-z0-9])/;
+// Stars inside these are never emphasis.
+const codeAndLinks = new RegExp([codeSpan, markdownLink, angleUrl].join("|"), "g");
+// Text that a bare URL reaches: the URL itself, or \u0003 for one already cut.
+const inUrl = new RegExp(String.raw`(?:\u0003|https?:\/\/[^${urlEnds}]*)$`);
+/**
+ * Pairs the emphasis star runs of `length` in `line`, in order; `next` is the
+ * character after the line. `open`: emphasis is still open at its end.
+ * `unpaired`: a run is left that could close emphasis opened before the line.
+ */
+function pairStars(line: string, length: number, next: string) {
+  let open = false;
+  let loose = false;
+  let stray = false;
+  for (const match of line.matchAll(/\*+/g)) {
+    if (length === 1 ? match[0].length % 2 === 0 : match[0].length < 2) continue;
+    const prev = line[match.index - 1] ?? " ";
+    const rest = line.slice(match.index + match[0].length);
+    // A star inside a URL is part of it, as in /src/**/index.
+    const urlStar = inUrl.test(line.slice(0, match.index));
+    if (urlStar && urlGoesOn.test(rest)) continue;
+    const glued = !/\s/.test(prev);
+    if (open && glued) open = false;
+    // A URL's last star, and globs and operators in plain text (src/**, a*b),
+    // neither open emphasis nor wait for an opener.
+    else if (urlStar || prev === "/" || (/[A-Za-z0-9]/.test(prev) && urlGoesOn.test(rest))) continue;
+    else if (!/\s/.test(rest[0] ?? next)) {
+      open = true;
+      loose = glued;
+    } else if (glued) stray = true;
+  }
+  return { open, unpaired: stray || (open && loose) };
+}
+/**
+ * Whether the `length` stars between `before` and `after` close emphasis: one is
+ * open on this line, and the stars left after them pair up among themselves. In
+ * `*see URL/foo*中文 now*` the last star is the closer, so the first stays in the URL.
+ */
+function starsClose(before: string, after: string, length: number) {
+  return (
+    pairStars(before.slice(before.lastIndexOf("\n") + 1), length, "h").open &&
+    !pairStars(after.split("\n", 1)[0].replace(codeAndLinks, "x"), length, " ").unpaired
+  );
+}
+/** `text` with the * and _ of code, links and URLs hidden, so emphasis never opens or closes inside one. */
+function maskAtoms(text: string) {
+  const hide = (atom: string) => atom.replace(/\*/g, "\u0001").replace(/_/g, "\u0002");
+  const pattern = new RegExp(atoms);
+  let masked = "";
+  // `masked` with each atom as one character, to pair the stars around them.
+  let outline = "";
   let from = 0;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(text))) {
-    const start = match.index;
-    const end = start + match[0].length;
+    const gap = text.slice(from, match.index);
+    masked += gap;
+    outline += gap;
+    let atom = match[0];
+    if (match[6]) {
+      // Stars end a bare URL only when they close emphasis opened before it.
+      for (const stars of atom.matchAll(/\*+/g)) {
+        const after = text.slice(match.index + stars.index + stars[0].length);
+        if (urlGoesOn.test(after) || !starsClose(outline, after, stars[0].length)) continue;
+        atom = atom.slice(0, stars.index).replace(/[.,;:!?)\]'"_]+$/, "");
+        break;
+      }
+    }
+    masked += hide(atom);
+    outline += match[6] ? "\u0003" : "`";
+    from = match.index + atom.length;
+    pattern.lastIndex = from;
+  }
+  return masked + text.slice(from);
+}
+const inlineSource = [
+  codeSpan,
+  String.raw`\*\*([^*\n]+)\*\*`,
+  "__([^_\\n]+)__",
+  markdownLink,
+  angleUrl,
+  // A star the URL keeps is masked; one left here closes emphasis.
+  `(${bareUrl("*")})`,
+  String.raw`\*([^*\n]+)\*`,
+  "_([^_\\n]+)_",
+].join("|");
+export function parseSessionInline(text: string, marks: Marks = {}): InlinePart[] {
+  const pattern = new RegExp(inlineSource, "g");
+  const masked = maskAtoms(text);
+  const parts: InlinePart[] = [];
+  let from = 0;
+  let found: RegExpExecArray | null;
+  while ((found = pattern.exec(masked))) {
+    const start = found.index;
+    const end = start + found[0].length;
+    const match = found.map((group) => group?.replace(/\u0001/g, "*").replace(/\u0002/g, "_"));
     if (
       (match[3] || match[10]) &&
       (wordChar(text[start - 1]) || wordChar(text[end]))
@@ -204,19 +320,19 @@ export function parseSessionInline(text: string): InlinePart[] {
       pattern.lastIndex = start + 1;
       continue;
     }
-    if (start > from)
-      parts.push({ kind: "text", text: text.slice(from, start) });
-    if (match[1]) parts.push({ kind: "code", text: match[1] });
+    if (start > from) parts.push(inlinePart(text.slice(from, start), marks));
+    // Emphasis and link labels are parsed again; an outer link's destination wins.
+    if (match[1]) parts.push(inlinePart(match[1], { ...marks, code: true }));
     else if (match[2] || match[3])
-      parts.push({ kind: "bold", text: match[2] || match[3] });
+      parts.push(...parseSessionInline(match[2] || match[3], { ...marks, bold: true }));
     else if (match[4])
-      parts.push({ kind: "link", text: match[4], url: match[5] || match[6] });
+      parts.push(...parseSessionInline(match[4], { ...marks, url: marks.url ?? (match[5] || match[6]) }));
     else if (match[7] || match[8]) {
       const url = match[7] || match[8];
-      parts.push({ kind: "link", text: url, url });
-    } else parts.push({ kind: "italic", text: match[9] || match[10] });
+      parts.push(inlinePart(url, { ...marks, url: marks.url ?? url }));
+    } else parts.push(...parseSessionInline(match[9] || match[10], { ...marks, italic: true }));
     from = end;
   }
-  if (from < text.length) parts.push({ kind: "text", text: text.slice(from) });
+  if (from < text.length) parts.push(inlinePart(text.slice(from), marks));
   return parts;
 }

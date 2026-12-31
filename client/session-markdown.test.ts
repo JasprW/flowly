@@ -70,6 +70,159 @@ const joined = (text: string) =>
     .map((part) => part.text)
     .join("");
 
+test("links inside emphasis stay links and keep the emphasis", () => {
+  const url = "https://git.garena.com/shopee/deep/agent-smith/-/merge_requests/329";
+  expect(parseSessionInline(`MR **[\`agent-smith!329\`](${url})** 已开启`)).toEqual([
+    { kind: "text", text: "MR " },
+    { kind: "link", text: "agent-smith!329", url, code: true, bold: true },
+    { kind: "text", text: " 已开启" },
+  ]);
+  expect(parseSessionInline("**see https://a.io/x_y now**")).toEqual([
+    { kind: "bold", text: "see " },
+    { kind: "link", text: "https://a.io/x_y", url: "https://a.io/x_y", bold: true },
+    { kind: "bold", text: " now" },
+  ]);
+  expect(parseSessionInline("*[a](https://a.io)*")).toEqual([
+    { kind: "link", text: "a", url: "https://a.io", italic: true },
+  ]);
+});
+
+test("emphasis never opens or closes inside a link, URL or code span", () => {
+  const url = "https://a.io";
+  expect(parseSessionInline(`**[Fix *now*](${url})**`)).toEqual([
+    { kind: "link", text: "Fix ", url, bold: true },
+    { kind: "link", text: "now", url, bold: true, italic: true },
+  ]);
+  expect(parseSessionInline(`*[Fix **now**](${url})*`)).toEqual([
+    { kind: "link", text: "Fix ", url, italic: true },
+    { kind: "link", text: "now", url, bold: true, italic: true },
+  ]);
+  expect(parseSessionInline("__[a](https://a.io/x_y)__")).toEqual([
+    { kind: "link", text: "a", url: "https://a.io/x_y", bold: true },
+  ]);
+  expect(parseSessionInline("**see `a*b` now**").map((part) => part.text)).toEqual(["see ", "a*b", " now"]);
+  // A closing ** right after a URL, with no space, still closes.
+  expect(parseSessionInline(`**${url}**的说明`)).toEqual([
+    { kind: "link", text: url, url, bold: true },
+    { kind: "text", text: "的说明" },
+  ]);
+});
+
+test("a bare URL keeps its stars inside and outside emphasis", () => {
+  const urls = (text: string) => parseSessionInline(text).flatMap((part) => (part.url ? [part.url] : []));
+  expect(parseSessionInline("**see https://a.io/search?q=foo*bar now**")).toEqual([
+    { kind: "bold", text: "see " },
+    { kind: "link", text: "https://a.io/search?q=foo*bar", url: "https://a.io/search?q=foo*bar", bold: true },
+    { kind: "bold", text: " now" },
+  ]);
+  for (const url of ["https://a.io/q=foo*bar", "https://a.io/q=a**b", "https://a.io/src/**/x_y", "https://a.io/*.js"])
+    for (const [before, after] of [["", ""], ["见 ", "，的说明"], ["**see ", " now**"], ["*see ", " now*"], ["__see ", " now__"], ["**", "**的说明"], ["*", "*的说明"], ["2 * 3 ", " 后"]])
+      expect([before + url + after, urls(before + url + after)]).toEqual([before + url + after, [url]]);
+  // Stars that close emphasis opened before the URL are not part of it.
+  for (const text of ["**https://a.io**", "**https://a.io**.", "**see https://a.io**，好", "*https://a.io* x", "***https://a.io***"])
+    expect([text, urls(text)]).toEqual([text, ["https://a.io"]]);
+});
+
+test("stars before CJK text stay in a URL when a later star closes the emphasis", () => {
+  const urls = (text: string) => parseSessionInline(text).flatMap((part) => (part.url ? [part.url] : []));
+  const kept = "https://a.io/wiki/foo*中文";
+  expect(parseSessionInline(`*see ${kept} now*`)).toEqual([
+    { kind: "italic", text: "see " },
+    { kind: "link", text: kept, url: kept, italic: true },
+    { kind: "italic", text: " now" },
+  ]);
+  for (const text of [`*see ${kept} now*，好`, `**see ${kept} now**`, `见 ${kept}`, `**见 ${kept}**，好`, `*${kept} 见 \`a*b\`*`])
+    expect([text, urls(text)]).toEqual([text, [kept]]);
+  // Emphasis closed right after the URL, with CJK text following.
+  for (const text of [
+    "*see https://a.io*中文",
+    "**see https://a.io**中文正文",
+    "**https://a.io**的说明和**重点**内容",
+    "*https://a.io*的说明，*重点*",
+    "**https://a.io**，然后**重点**。",
+    "**https://a.io**的写法是 `x**y`",
+    "**https://a.io**中文\n下一行**",
+  ])
+    expect([text, urls(text)]).toEqual([text, ["https://a.io"]]);
+  expect(urls("**https://a.io**和**https://b.io**都行")).toEqual(["https://a.io", "https://b.io"]);
+});
+
+test("stars later on the line do not move where an emphasized URL ends", () => {
+  const urls = (text: string) => parseSessionInline(text).flatMap((part) => (part.url ? [part.url] : []));
+  const first = "https://a.io/guide";
+  expect(urls(`**${first}**的说明，另见 https://b.io/src/**/index`)).toEqual([first, "https://b.io/src/**/index"]);
+  const later: [string, ...string[]][] = [
+    ["https://b.io/中文?q=a**b&x=**index", "https://b.io/中文?q=a**b&x=**index"],
+    ["https://b.io/q=**中文&x=**index", "https://b.io/q=**中文&x=**index"],
+    ["https://b.io/中文**的内容", "https://b.io/中文**的内容"],
+    ["https://b.io/中文**", "https://b.io/中文"],
+    ["https://b.io/src/**/index", "https://b.io/src/**/index"],
+    ["https://b.io/src/**", "https://b.io/src/"],
+    ["https://b.io/q=a*b**c", "https://b.io/q=a*b**c"],
+    ["https://b.io/foo**", "https://b.io/foo"],
+    ["https://b.io/x?q=**", "https://b.io/x?q="],
+    ["<https://b.io/x**>", "https://b.io/x**"],
+    ["[x](https://b.io/**)", "https://b.io/**"],
+    ["src/**/index.ts"],
+    ["src/**"],
+    ["a*b 和 a**b"],
+    ["`x**y`"],
+    ["**重点**内容"],
+    ["**“重点”**内容"],
+    ["**.env** 文件"],
+    ["*斜体*内容"],
+  ];
+  for (const stars of ["*", "**"])
+    for (const joint of ["的说明，另见 ", "和"])
+      for (const [second, ...more] of later) {
+        const text = `${stars}${first}${stars}${joint}${second}`;
+        expect([text, urls(text)]).toEqual([text, [first, ...more]]);
+      }
+  // Globs before the URL neither open nor close its emphasis.
+  for (const before of ["路径 src/**/x，**见 ", "目录 src/**，**见 ", "https://b.io/src/**/index，**见 ", "https://b.io/中文**，**见 ", "https://b.io/q=**，**见 ", "`a` 和 **见 "])
+    expect(urls(`${before}${first}**的说明`).at(-1)).toBe(first);
+});
+
+test("link labels render their own marks and keep one level of brackets", () => {
+  expect(parseSessionInline("[fix `x` **now**](https://a.io)")).toEqual([
+    { kind: "link", text: "fix ", url: "https://a.io" },
+    { kind: "link", text: "x", url: "https://a.io", code: true },
+    { kind: "link", text: " ", url: "https://a.io" },
+    { kind: "link", text: "now", url: "https://a.io", bold: true },
+  ]);
+  expect(parseSessionInline("[[Feature] title](https://a.io)")).toEqual([
+    { kind: "link", text: "[Feature] title", url: "https://a.io" },
+  ]);
+  // The outer destination wins over a URL written in the label.
+  expect(parseSessionInline("[see https://b.io](https://a.io)").map((part) => part.url)).toEqual([
+    "https://a.io",
+    "https://a.io",
+  ]);
+  expect(parseSessionInline("`[a](https://a.io)`")).toEqual([{ kind: "code", text: "[a](https://a.io)" }]);
+});
+
+test("bare URLs stop before CJK and fullwidth punctuation, not before CJK path letters", () => {
+  const urls = (text: string) => parseSessionInline(text).flatMap((part) => (part.url ? [part.url] : []));
+  expect(urls("见 https://a.io/329，然后（https://b.io/p）。“https://c.io”……")).toEqual([
+    "https://a.io/329",
+    "https://b.io/p",
+    "https://c.io",
+  ]);
+  expect(joined("见 https://a.io/329，然后")).toBe("见 https://a.io/329，然后");
+  expect(urls("https://a.io/wiki/中文页面")).toEqual(["https://a.io/wiki/中文页面"]);
+  expect(urls("https://ja.wikipedia.org/wiki/時々。")).toEqual(["https://ja.wikipedia.org/wiki/時々"]);
+  // Fullwidth symbols that are not sentence punctuation stay in the destination.
+  for (const url of ["https://a.io/wiki/Ｃ＋＋", "https://a.io/q/Ｃ＃／％＆＝～・〜"])
+    expect(urls(`见 ${url}。`)).toEqual([url]);
+  for (const stop of "，。、；：！？（）「」『』【】《》“”…—")
+    expect(urls(`https://a.io/x${stop}后文`)).toEqual(["https://a.io/x"]);
+  // A path that holds one of them is kept whole by the explicit forms.
+  expect(urls("<https://a.io/三体：黑暗森林> [b](https://a.io/三体：黑暗森林)")).toEqual([
+    "https://a.io/三体：黑暗森林",
+    "https://a.io/三体：黑暗森林",
+  ]);
+});
+
 test("underscores inside words stay literal text", () => {
   for (const text of [
     "user_id_name",
