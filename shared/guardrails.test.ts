@@ -327,6 +327,7 @@ describe("weekly run pieces (§7.3)", () => {
     // One word turns a rule around, and so does one sign.
     expect(merged(note("aaaaaaaa-1", "Always run the e2e tests before a release"), note("bbbbbbbb-2", "Never run the e2e tests before a release"))).toBe(false);
     expect(merged(note("aaaaaaaa-1", "Retry only when status != 200"), note("bbbbbbbb-2", "Retry only when status = 200"))).toBe(false);
+    expect(merged(note("aaaaaaaa-1", "Skip the build if ! dirty"), note("bbbbbbbb-2", "Skip the build if dirty"))).toBe(false);
     // The same title over different bodies is not the same note.
     expect(merged(note("aaaaaaaa-1", modal, "打开第二个弹窗前先关掉第一个，并等关闭动画结束。"), note("bbbbbbbb-2", modal, "Android only: the back button handler must be removed on unmount, or Back stops working."))).toBe(false);
   });

@@ -589,7 +589,7 @@ const wordingOf = (entry: Pick<GuardrailEntry, "text" | "body">) =>
     .replace(/[，。、：；！？]/g, " ")
     .normalize("NFKC")
     .toLowerCase()
-    .replace(/[,.;:!?](?=\s|$)/g, "")
+    .replace(/(?<=\S)[,.;:!?](?=\s|$)/g, "")
     .replace(/\s+/g, " ")
     .trim();
 const later = (a: string | undefined, b: string | undefined) => (!a ? b : !b ? a : a > b ? a : b);
