@@ -189,7 +189,7 @@ stateDiagram-v2
 - 回合结束时只读 `turnId` 与本回合相同的 timeline 条目（`turnEntries`，`server/turn-timeline.ts`）：后台唤醒的回合没有自己的 `user_message`，不再沿用上一条返工消息。事件没有 `turnId` 或条目都不带 `turnId`（旧宿主）时按最后一个回合读。
 - 之前被当成用户原话记下的数据在插件启动时清掉（GUARDRAILS-SPEC §4.1）。
 
-**轮次归 1 后的下一次评审**（人发过消息，或上一次已经通过后又交付）：`round` 照旧重置为 1（§3.3），但上一次的结果仍然作数，按返工轮读（增量 diff、§3.6 的沿用与降级）。条件：不是 Rerun；上一次评审是通过、返工、Failed 或 Needs you 且已结束；判断类检查没有停在 queued、running、skipped 或 unavailable；卡片标题和描述与上次相同（`fingerprint.brief`，两者的摘要）；worktree 相同；两次交付没有跨过方案与实现（要么都从 `design` 交付，要么都不是）。任一不满足就从头全量评审。worktree 和阶段这两条对返工轮（round ≥ 2）同样适用：方案的通过不能当作实现的通过。
+**轮次归 1 后的下一次评审**（人发过消息，或上一次已经通过后又交付）：`round` 照旧重置为 1（§3.3），但上一次的结果仍然作数，按返工轮读（增量 diff、§3.6 的沿用与降级）。条件：不是 Rerun；上一次评审是通过、返工、Failed 或 Needs you 且已结束；判断类检查没有停在 queued、running、skipped 或 unavailable；卡片标题和描述与上次相同（`fingerprint.brief`，两者的摘要）；worktree 相同；两次交付没有跨过方案与实现（要么都从 `design` 交付，要么都不是）。任一不满足就从头全量评审。worktree、阶段和“标题和描述相同”这三条对返工轮（round ≥ 2）同样适用（轮次号不变，全量评审）：方案的通过不能当作实现的通过，改过的要求也要重新判。升级前没记下摘要的结果按相同处理。
 
 - 上一次评审开始之后用户说的话（评审进行中发的也算）在提示里标 `(new since the previous review)`。有这样的话时内置检查必须重新给结论，评审按全量要求判它们；内置检查里引用这些原话的 `fail` 不受“只查回归”降级。
 - 这时对话读不出来，或有任一 session 的消息没读到，按可能有新要求处理：内置检查必须给结论，它的 `fail` 不降级。

@@ -1208,6 +1208,21 @@ test("a guideline edited since the previous review is judged again instead of ke
   expect(items.find((i) => i.id === "g1")).toMatchObject({ state: "unavailable" });
 });
 
+test("a description changed during rework gets a full review in the same round count (§3.7)", async () => {
+  const inputs: LlmReviewInput[] = [];
+  const x = await setup({ llm: async (input) => (inputs.push(input), { model: "m", verdicts: [{ id: "goal", verdict: "fail", severity: "major", detail: "Missing.", file: "src/a.ts" }] }) });
+  await x.deliver("development");
+  expect((await card(x)).review).toMatchObject({ state: "rework" });
+  await x.turnStarted();
+  await x.store.mutate((b) => {
+    b.tasks[0]!.description = "Also add a logout button.";
+  });
+  x.repo.head = "bbbbbbbbbbbb";
+  await x.deliver();
+  expect(inputs[1]!.incremental).toBeUndefined();
+  expect((await card(x)).review).toMatchObject({ round: 2 });
+});
+
 test("round 2 reads only the changes since the previous delivery and keeps what passed before (§6.3)", async () => {
   const inputs: LlmReviewInput[] = [];
   let round = 0;

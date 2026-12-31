@@ -380,6 +380,8 @@ export async function linkedShape(repos: readonly LinkedRepo[], baseRef?: string
 
 /** What a review was asked about: a changed title or description starts the next one over (§3.6). */
 const briefDigest = (task: Pick<Task, "title" | "description">) => createHash("sha1").update(`${task.title}\n${task.description}`).digest("hex").slice(0, 12);
+/** A rework round keeps the previous result unless the card asks for something else; a result without the digest counts as the same (§3.7). */
+const sameBrief = (previous: Pick<NonNullable<Task["review"]>, "fingerprint">, brief: string) => !previous.fingerprint.brief || previous.fingerprint.brief === brief;
 /** A plan's result says nothing about its implementation: design deliveries and the rest do not carry over (§3.7). */
 const sameStage = (previous: string, now: string) => (previous === "design") === (now === "design");
 /** What a check asked, to tell an edited guideline from the one that was judged (§3.7). */
@@ -1288,7 +1290,7 @@ export class AutoReviewService {
           ...(run.timedOut ? { reason: `Timed out after ${timeout / 1000} s.` } : {}),
         });
       }
-      await this.judge(delivery, startedAt, baseRef === task.baseRef ? task : { ...task, baseRef }, !manual && started.previous && started.previous.worktree === delivery.worktree && sameStage(started.previous.trigger.from, delivery.from) && (started.round > 1 || carries(started.previous, briefDigest(task))) ? started.previous : undefined, guard, where, linked, measured?.paths ?? new Set(), paseo, signal, previousFiles);
+      await this.judge(delivery, startedAt, baseRef === task.baseRef ? task : { ...task, baseRef }, !manual && started.previous && started.previous.worktree === delivery.worktree && sameStage(started.previous.trigger.from, delivery.from) && (started.round > 1 ? sameBrief(started.previous, briefDigest(task)) : carries(started.previous, briefDigest(task))) ? started.previous : undefined, guard, where, linked, measured?.paths ?? new Set(), paseo, signal, previousFiles);
       if (signal.aborted) return;
     }
     const after = await measure();

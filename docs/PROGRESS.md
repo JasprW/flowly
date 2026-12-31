@@ -16,9 +16,9 @@
 - Changed assertions: the two that expected a never-caught guideline to be archived (`shared/guardrails.test.ts`, `server/workflow-insights.test.ts`), the weekly prompt line "You never add guidelines or commands." and the rework prompt line in `server/review-session.test.ts`.
 - Telemetry: no new heartbeat field; confirmed suggestions count in `c_guardrails`. Onboarding: tip `guideline-suggestion`, tour line, README.
 - PR #153 review (10 findings, all fixed): a design delivery's pass no longer carries into the implementation delivery; words said while a review ran count as new; a partly read conversation is treated as unread; an edited guideline or card item is judged again (`items[].def`); adding a suggestion whose guideline exists widens it; a late major is no longer cut; secret-like titles are not stored as suggestions; the Add guideline button follows the Guardrails switch; the drawer marks the other findings; localized names in the new tip and tour strings.
-- PR #153 second review (2 findings, fixed): what was said since the previous review is read back past the 200-entry tail; a blocker that needs the user ranks above a major one.
+- PR #153 second review (2 findings, fixed): what was said since the previous review is read back past the 200-entry tail; a blocker that needs the user ranks above a major one. Third: a title or description edited during rework now starts a full review.
 - Known, not fixed: results written before `items[].def` carry once even if their guideline was edited in between (first review after upgrade only).
-- Checks: `npm run typecheck` exit 0; `npm test` exit 0, 1791 passed, 6 skipped (185 files passed, 1 skipped). An independent session checked f814711, 19b1e92 and c32b18a; its finding on the first (a pinned note could be merged away) is fixed in 19b1e92.
+- Checks: `npm run typecheck` exit 0; `npm test` exit 0, 1792 passed, 6 skipped (185 files passed, 1 skipped). An independent session checked f814711, 19b1e92 and c32b18a; its finding on the first (a pinned note could be merged away) is fixed in 19b1e92.
 - UNRUN: replaying the report's misjudged cases with a real reviewer (the original diffs are gone); the installed plugin, desktop, compact and phone UI.
 
 ## Links shown as raw Markdown in the sidebar session (card "链接渲染优化") — 2026-12-31
