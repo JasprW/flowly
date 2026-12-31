@@ -6,6 +6,17 @@
 
 # Implementation progress
 
+## Links shown as raw Markdown in the sidebar session (card "链接渲染优化") — 2026-12-31
+
+- Cause: the inline parser did not look inside bold, italic or link labels, so ``**[`repo!1`](url)**`` showed as source text. It also let a bare URL run on through Chinese punctuation.
+- Fix: inline marks nest, labels may hold one level of brackets, bare URLs end at CJK/fullwidth punctuation. Contract in SESSION-UX-SPEC §8.
+- Auto review rework 1–4: `*`/`_` inside a link, URL or code span no longer open or close emphasis; `々` and `＋` stay in a bare URL; a `*` inside a bare URL stays in it; whether stars end a URL is decided by pairing the line's stars in order, skipping those inside other URLs (CJK paths too), globs and operators.
+- Open (fifth review, not fixed): a later bold run holding a URL with `**` before CJK text still moves where the first URL ends: `**https://a.io/guide**的说明，另见 **参阅 https://b.io/中文?q=**目录，后续**` opens `https://a.io/guide**的说明`. `<url>` or `[text](url)` avoid it.
+- PR #152 CodeRabbit: literal U+0001/U+0002 in a message are no longer read back as masked stars; the click script deletes its session before its card. Not changed: emphasis nested in the same marker (`**a *b* c**`) stays literal, as before; SESSION-UX-SPEC §8 says so.
+- Checks: `npm run typecheck` exit 0; `npm test` 1772 passed, 6 skipped.
+- Clicks in the web client: five file links in a card description, and two relative file links plus six bare URLs in a session transcript, opened the right target and line ([report](verification/link-rendering-2026-12-31/report.md)). Compact width, desktop window and phone UNRUN.
+- Onboarding and telemetry need no changes for this rendering fix.
+
 ## Card side panel and sessions load slowly (card "任务卡片、session加载慢") — 2026-12-30
 
 - Cause: since Paseo 0.23 (records moved to `paseo.db` on 2026-12-28) an archived-inclusive agent list reads every record for each page and blocks the daemon. This host has 5,637 records, about 70% of them Flowly's own archived background sessions. Flowly scanned all pages when a card opened (archived sessions, usage), every 30 s while it stayed open, every 60 s for the Task chip and on each `flowly_get_task`; other requests, including opening a session, queued behind.

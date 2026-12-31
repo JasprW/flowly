@@ -63,6 +63,7 @@ const Inline = memo(function Inline({
           const external = !!url && /^https?:\/\//i.test(url);
           const file = url && !external ? localFileLink(url, fileLinks ? fileLinks.directory ?? "" : undefined) : null;
           const link = external || !!file;
+          const code = part.kind === "code" || part.code;
           return (
             <Text
               key={index}
@@ -88,17 +89,17 @@ const Inline = memo(function Inline({
               }
               style={{
                 color: link ? colors.accent : colors.foreground,
-                fontWeight: part.kind === "bold" ? "600" : undefined,
-                fontStyle: part.kind === "italic" ? "italic" : undefined,
-                fontFamily: part.kind === "code" ? mono : undefined,
-                fontSize: part.kind === "code" ? size - 1 : undefined,
-                backgroundColor:
-                  part.kind === "code" ? colors.surface2 : undefined,
+                fontWeight: part.kind === "bold" || part.bold ? "600" : undefined,
+                fontStyle: part.kind === "italic" || part.italic ? "italic" : undefined,
+                fontFamily: code ? mono : undefined,
+                fontSize: code ? size - 1 : undefined,
+                backgroundColor: code ? colors.surface2 : undefined,
                 textDecorationLine: link ? "underline" : undefined,
               }}
             >
               {part.text}
-              {part.kind === "link" && !link ? ` (${part.url})` : ""}
+              {/* A label of several parts shows its destination once, after the last one. */}
+              {part.kind === "link" && !link && parts[index + 1]?.url !== part.url ? ` (${part.url})` : ""}
             </Text>
           );
         })}
