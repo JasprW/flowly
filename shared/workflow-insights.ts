@@ -575,7 +575,7 @@ ${
     guardrails
       ? `- "guideline" (a rule Flowly checks deliveries against, added only when the owner confirms your suggestion): suggest one only when "## Review findings" shows the built-in check sending 2 or more different cards back for the same kind of problem, and no guideline in the material already says it. "title" is the rule as one checkable sentence of at most 120 characters, "proposal" the same rule, "evidence" the findings it comes from, "cards" those cards. At most ${MAX_GUIDELINES}.
 - Guardrails (see "# Guardrails" in the material) are what Flowly checks deliveries against; they grow from what the owner sent cards back for and from suggestions the owner confirms. You never add commands. A guideline marked "caught 5+ in 30 days" is a mistake agents keep making: suggest an "agents_md" rule or a "skill" that prevents it, citing the guideline's #id in the evidence.
-- When two active guidelines, or two active memories, say the same thing, merge them: "merges": [{"keep": "#id", "drop": "#id", "why": "one sentence"}], at most ${MAX_MERGES}. Only ids from the material, the same kind on both sides; leave it [] when nothing overlaps.
+- When two active guidelines, or two active memories, say the same thing, merge them (read both in full; if in doubt, leave both): "merges": [{"keep": "#id", "drop": "#id", "why": "one sentence"}], at most ${MAX_MERGES}. Only ids from the material, the same kind on both sides; leave it [] when nothing overlaps.
 `
       : ""
   }- ${outputLanguageRule(language)}

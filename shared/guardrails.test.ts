@@ -300,7 +300,7 @@ describe("migration (§3.6)", () => {
 
 describe("weekly run pieces (§7.3)", () => {
   const g = (id: string, extra: Partial<GuardrailEntry> = {}): GuardrailEntry =>
-    guardrailEntrySchema.parse({ id, projectId: "p", kind: "guideline", text: `Rule ${id}`, scope: { types: "all", sizes: "all" }, state: "active", stateAt: ago(1), counts: emptyCounts(), sources: [], by: "learned", revision: 1, createdAt: ago(1), updatedAt: ago(1), ...extra });
+    guardrailEntrySchema.parse({ id, projectId: "p", kind: "guideline", text: "Every new UI string goes in every catalog", scope: { types: "all", sizes: "all" }, state: "active", stateAt: ago(1), counts: emptyCounts(), sources: [], by: "learned", revision: 1, createdAt: ago(1), updatedAt: ago(1), ...extra });
 
   test("merges need two distinct active entries of the project of one kind; ids are #prefixes", () => {
     const entries = [g("aaaaaaaa-1"), g("bbbbbbbb-2"), g("cccccccc-3", { state: "paused" }), g("dddddddd-4", { kind: "note", noteKind: "pitfall", scope: undefined }), g("eeeeeeee-5", { projectId: "q" })];
@@ -314,6 +314,22 @@ describe("weekly run pieces (§7.3)", () => {
     const notes = [g("aaaaaaaa-1", { kind: "note", noteKind: "pitfall", scope: undefined }), g("bbbbbbbb-2", { kind: "note", noteKind: "pitfall", scope: undefined, pinned: true })];
     expect(mergePair(notes, "p", { keep: "#aaaaaaaa", drop: "#bbbbbbbb" })).toBeNull();
     expect(mergePair(notes, "p", { keep: "#bbbbbbbb", drop: "#aaaaaaaa" })?.drop.id).toBe("aaaaaaaa-1");
+  });
+
+  test("only the same wording is merged: the model's word alone archives nothing", () => {
+    const note = (id: string, text: string, body?: string) => g(id, { kind: "note", noteKind: "pitfall", scope: undefined, text, ...(body ? { body } : {}) });
+    const merged = (a: GuardrailEntry, b: GuardrailEntry) => !!mergePair([a, b], "p", { keep: `#${a.id.slice(0, 8)}`, drop: `#${b.id.slice(0, 8)}` });
+    const modal = "两个 Modal 不要在同一帧切换：会让整个 Paseo 卡死";
+    // Two different pitfalls the model once named together.
+    expect(merged(note("aaaaaaaa-1", modal), note("bbbbbbbb-2", "后台自动会话遇到权限请求会卡住，卡片被误放进 Attention"))).toBe(false);
+    // Punctuation and case aside, the same note.
+    expect(merged(note("aaaaaaaa-1", modal), note("bbbbbbbb-2", "两个 modal 不要在同一帧切换，会让整个 Paseo 卡死。"))).toBe(true);
+    // One word turns a rule around, and so does one sign.
+    expect(merged(note("aaaaaaaa-1", "Always run the e2e tests before a release"), note("bbbbbbbb-2", "Never run the e2e tests before a release"))).toBe(false);
+    expect(merged(note("aaaaaaaa-1", "Retry only when status != 200"), note("bbbbbbbb-2", "Retry only when status = 200"))).toBe(false);
+    expect(merged(note("aaaaaaaa-1", "Skip the build if ! dirty"), note("bbbbbbbb-2", "Skip the build if dirty"))).toBe(false);
+    // The same title over different bodies is not the same note.
+    expect(merged(note("aaaaaaaa-1", modal, "打开第二个弹窗前先关掉第一个，并等关闭动画结束。"), note("bbbbbbbb-2", modal, "Android only: the back button handler must be removed on unmount, or Back stops working."))).toBe(false);
   });
 
   test("a merge sums counts, keeps both sources, widens the scope and archives the dropped one as merged", () => {

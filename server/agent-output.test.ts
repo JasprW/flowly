@@ -189,6 +189,14 @@ test("compact reads filter before limiting, strip bookkeeping and false flags, a
   expect(full.artifacts[0]).toMatchObject({ unread: false, missing: false });
 });
 
+test("the compact read keeps every finding of a review check (AUTO-REVIEW-SPEC §3.7)", async () => {
+  const x = await setup();
+  const full = await x.service.get(x.identity);
+  const also = [{ state: "failed", severity: "major", detail: "The toggle has no label.", file: "src/b.ts", line: 40 }] as const;
+  const review = { state: "rework", round: 1, maxRounds: 4, startedAt: "2026-12-31T00:00:00.000Z", items: [{ id: "goal", kind: "goal", name: "Does what you asked", gating: true, state: "failed", severity: "major", detail: "The button is missing.", also }] };
+  expect(compactRead({ ...full, review } as unknown as ToolContext).review!.items[0]!.also).toEqual(also);
+});
+
 test("Jira's deprecated ticket alias stays in full output only", async () => {
   const x = await setup();
   const full = await x.service.get(x.identity);

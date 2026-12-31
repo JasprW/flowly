@@ -528,11 +528,11 @@ test("the weekly run reads the Guardrails section, applies valid merges and drop
   const x = await withGuardrails();
   const caught = new Date(NOW - 2 * day).toISOString();
   await x.seed([
-    g("11111111-keep", { counts: { ...emptyCounts(), reviews: 4, passes: 3, caught: 1, lastCaughtAt: caught } }),
-    g("22222222-drop", { scope: { types: ["bugfix"], sizes: ["m"] }, counts: { ...emptyCounts(), reviews: 2, caught: 2, misfire: 1, misfireAt: [caught] }, sources: [{ taskId: "bbbbbbbb-2", at: caught, quote: "same thing" }] }),
+    g("11111111-keep", { text: "Put every new UI string in every catalog", counts: { ...emptyCounts(), reviews: 4, passes: 3, caught: 1, lastCaughtAt: caught } }),
+    g("22222222-drop", { text: "Put every new UI string in every catalog.", scope: { types: ["bugfix"], sizes: ["m"] }, counts: { ...emptyCounts(), reviews: 2, caught: 2, misfire: 1, misfireAt: [caught] }, sources: [{ taskId: "bbbbbbbb-2", at: caught, quote: "same thing" }] }),
     g("33333333-paused", { state: "paused", stateReason: "misfired twice in 30 days" }),
     note("44444444-note"),
-    note("55555555-note"),
+    note("55555555-note", { body: "Close the first modal\nbefore opening the second." }),
   ]);
   await x.log.append("p", records(6, 3));
   x.replies.push(
@@ -544,10 +544,11 @@ test("the weekly run reads the Guardrails section, applies valid merges and drop
       ],
       merges: [
         { keep: "#11111111", drop: "#22222222", why: "Same rule." },
+        // Within the five a run takes, so the daemon is what refuses it.
+        { keep: "#44444444", drop: "#55555555", why: "Different notes." },
         { keep: "#44444444", drop: "#11111111", why: "Kinds differ." },
         { keep: "#11111111", drop: "#33333333", why: "Paused." },
         { keep: "#44444444", drop: "#99999999", why: "Unknown." },
-        { keep: "#44444444", drop: "#44444444", why: "Itself." },
       ],
       guidelines: [{ text: "A guideline the model invented" }],
       noise: "",
@@ -558,8 +559,10 @@ test("the weekly run reads the Guardrails section, applies valid merges and drop
   await settle(x.service);
   const prompt = x.created[0]!.prompt;
   expect(prompt).toContain("# Guardrails");
-  expect(prompt).toContain("#11111111 Guideline 11111111-keep [feature, s] caught 1");
+  expect(prompt).toContain("#11111111 Put every new UI string in every catalog [feature, s] caught 1");
   expect(prompt).toContain("#44444444 [pitfall] Note 44444444-note");
+  // A note is read with its body, not by its title alone.
+  expect(prompt).toContain("#55555555 [pitfall] Note 55555555-note\n  Close the first modal before opening the second.");
   expect(prompt).toContain('"merges"');
   expect(prompt).toContain("You never add commands.");
   // Only the AGENTS.md suggestion stays; a guideline without review findings behind it and a made-up rule are dropped.
@@ -570,6 +573,7 @@ test("the weekly run reads the Guardrails section, applies valid merges and drop
   expect(await x.entry("22222222-drop")).toMatchObject({ state: "archived", stateReason: "merged", supersededBy: "11111111-keep" });
   expect(await x.entry("33333333-paused")).toMatchObject({ state: "paused" });
   expect(await x.entry("44444444-note")).toMatchObject({ state: "active" });
+  expect(await x.entry("55555555-note")).toMatchObject({ state: "active" });
   const state = await x.guardrails.store.read();
   expect(state.entries.filter((e) => e.kind === "guideline")).toHaveLength(3);
   const events = (await x.board.read()).events.filter((e) => e.action === "guardrail_retired");

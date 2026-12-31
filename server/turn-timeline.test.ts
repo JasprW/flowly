@@ -53,3 +53,38 @@ test("a failed read gives an empty turn", async () => {
   const turn = await turnTimeline<{ type: string }>(paseoWith(async () => { throw new Error("gone"); }), "a");
   expect(turn).toEqual([]);
 });
+
+test("a turn longer than one page is read back to the message that opened it (§3.7)", async () => {
+  const entry = (turnId: string | undefined, type: string, text = "") => ({ ...(turnId ? { turnId } : {}), item: { type, text } });
+  const calls = (turnId: string, n: number) => Array.from({ length: n }, () => entry(turnId, "tool_call"));
+  const run = async (opening: ReturnType<typeof entry>[]) => {
+    // Three pages, newest last; an entry without a turn id leads the middle one.
+    const pages = [
+      { epoch: "e", hasOlder: true, startCursor: "c2", entries: calls("long", 200) },
+      { epoch: "e", hasOlder: true, startCursor: "c1", entries: [entry(undefined, "system"), ...calls("long", 199)] },
+      { epoch: "e", hasOlder: true, startCursor: "c0", entries: [entry("before", "user_message", "An older request."), ...opening, ...calls("long", 5)] },
+    ];
+    let n = 0;
+    const refetch = vi.fn(async () => pages[n++]!);
+    const turn = await turnTimeline<{ type: string; text: string }>(paseoWith(refetch), "a", "long");
+    return { turn, refetch };
+  };
+  const person = await run([entry("long", "user_message", "Build the export page.")]);
+  expect(person.refetch).toHaveBeenCalledTimes(3);
+  expect(person.refetch).toHaveBeenLastCalledWith({ direction: "before", cursor: "c1", limit: 200, projection: "projected" });
+  expect(startedByUser(person.turn)).toBe(true);
+  // A background task woke this one: the request of the turn before is not its opening message.
+  const woken = await run([]);
+  expect(woken.turn).toHaveLength(404);
+  expect(startedByUser(woken.turn)).toBe(false);
+});
+
+test("an older page that cannot be read keeps what was read", async () => {
+  let n = 0;
+  const refetch = async () => {
+    // The SDK throws the response's error.
+    if (n++) throw new Error("gone");
+    return { epoch: "e", hasOlder: true, startCursor: "c", entries: [{ turnId: "t", item: { type: "tool_call" } }] };
+  };
+  expect(await turnTimeline(paseoWith(refetch), "a", "t")).toHaveLength(1);
+});

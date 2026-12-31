@@ -576,8 +576,22 @@ export function mergePair(entries: readonly GuardrailEntry[], projectId: string,
   const drop = resolveShortId(merge.drop, active);
   // A pinned note is never taken out of use by a suggestion (§3.4).
   if (!keep || !drop || keep.id === drop.id || keep.kind !== drop.kind || drop.pinned) return null;
+  // Nothing is archived on the model's word alone: ids get mixed up, and a reworded pair cannot be told apart here.
+  if (wordingOf(keep) !== wordingOf(drop)) return null;
   return { keep, drop };
 }
+/**
+ * An entry's title and body with case, spacing and sentence punctuation left out. Nothing else is: one word
+ * ("Always", "Never") or one sign can turn a rule around.
+ */
+const wordingOf = (entry: Pick<GuardrailEntry, "text" | "body">) =>
+  `${entry.text}\n${entry.body ?? ""}`
+    .replace(/[，。、：；！？]/g, " ")
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/(?<=\S)[,.;:!?](?=\s|$)/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
 const later = (a: string | undefined, b: string | undefined) => (!a ? b : !b ? a : a > b ? a : b);
 /**
  * Applies a merge (§7.3): `drop` is archived as merged and points at `keep`; `keep` gets the sum of both counts, both
@@ -628,7 +642,7 @@ export function caughtInWindow(entries: readonly { at: string; taskId: string; a
 
 /**
  * The `# Guardrails` section of the weekly material (§7.3 step 2): each active guideline with its scope, counts and
- * source cards (and "caught 5+ in 30 days" when it applies), each active note's title, the last 30 days' review
+ * source cards (and "caught 5+ in 30 days" when it applies), each active note's title and body, the last 30 days' review
  * results per card and the open card items. Ids are 8-character `#` prefixes, as merges cite them.
  */
 export function guardrailsMaterial(input: {
@@ -653,7 +667,7 @@ export function guardrailsMaterial(input: {
   }
   lines.push("", "## Memory");
   if (!notes.length) lines.push("(none)");
-  for (const n of notes) lines.push(`- #${shortId(n.id)} [${n.noteKind || "note"}] ${clip(n.text, 120)}`);
+  for (const n of notes) lines.push(`- #${shortId(n.id)} [${n.noteKind || "note"}] ${clip(n.text, 120)}${n.body ? `\n  ${clip(n.body.replace(/\s+/g, " "), 1000)}` : ""}`);
   const items = input.items.filter((i) => i.projectId === input.projectId && i.state === "open");
   lines.push("", "## Open card items (sent back once, not yet a guideline)");
   if (!items.length) lines.push("(none)");

@@ -515,6 +515,7 @@ export const toolContextSchema = z.object({
           file: z.string().optional(),
           line: z.number().optional(),
           quote: z.string().optional(),
+          also: z.array(z.object({ state: z.enum(["failed", "needs_user"]), severity: z.enum(["blocker", "major", "minor"]).optional(), detail: z.string(), file: z.string().optional(), line: z.number().optional() })).optional(),
           reason: z.string().optional(),
           disputeReason: z.string().optional(),
           flaky: z.boolean().optional(),

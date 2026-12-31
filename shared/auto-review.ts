@@ -446,6 +446,9 @@ export function findingText(item: ReviewItem): string {
 export const failureSummary = (review: Pick<Review, "items">) =>
   review.items.filter((i) => i.state === "failed" && decisive(i)).map((i) => (i.kind === "goal" ? GOAL_NAME : i.name)).join(", ");
 
+/** A longer message is refused by the send queue (`queuedMessageSchema`), so no rework turn would start. */
+const messageLimit = 20000;
+
 /**
  * The marked rework message sent to the delivering session (GUARDRAILS-SPEC §6.5). `words`: the user's own words for
  * a guideline or card item, by item id. Agent-facing English.
@@ -461,14 +464,17 @@ export function reworkMessage(review: Review, words: ReadonlyMap<string, string>
       if (c.tail) lines.push(...outputTail(c.tail, 2000).split("\n").map((l) => `    ${l}`));
     }
   }
+  // Findings that no longer fit are counted instead; the margin holds the closing lines.
+  let room = messageLimit - lines.join("\n").length - 600;
+  let omitted = 0;
+  const fits = (line: string) => (line.length < room ? ((room -= line.length + 1), true) : (omitted++, false));
+  const listed = (state: ReviewItem["state"]) => judged.flatMap(findingsOf).filter((x) => x.state === state && decisive(x)).map((i) => failureLine(i, words)).filter(fits);
   if (judged.length && judged.every((i) => i.state === "skipped" || i.state === "disputed")) lines.push("Review: skipped (a command failed)");
-  else for (const i of judged.flatMap(findingsOf).filter((x) => x.state === "failed" && decisive(x))) lines.push(failureLine(i, words));
+  else lines.push(...listed("failed"));
   // What only the user can do (§3.6): the agent must not work around it.
-  const asks = judged.flatMap(findingsOf).filter((x) => x.state === "needs_user" && decisive(x));
-  if (asks.length) {
-    lines.push("Needs the user (do not work around these; mention them in your delivery note):");
-    for (const i of asks) lines.push(failureLine(i, words));
-  }
+  const asks = listed("needs_user");
+  if (asks.length) lines.push("Needs the user (do not work around these; mention them in your delivery note):", ...asks);
+  if (omitted) lines.push(`${omitted} more findings are not listed here: read them in flowly_get_task review.`);
   lines.push("Fix these, rerun the checks, update the acceptance list and deliver to In review again. If a finding is wrong, deliver with disputes=[{id, reason}].");
   return lines.join("\n");
 }

@@ -34,6 +34,7 @@ import {
 } from "./auto-review";
 import { GuardrailsService } from "./guardrails";
 import { reviewPrompt } from "./review-session";
+import { queuedMessageSchema } from "../shared/composer";
 import { AsyncQuestionTitles } from "./async-questions";
 import { ClaudeQuestions } from "./claude-questions";
 import { ReviewSnapshots } from "./review-snapshots";
@@ -1029,7 +1030,9 @@ test("B1: a fail without evidence becomes na; a file in the diff, an existing re
 
 test("a check that fails for several things reports them in one round; one left unfixed keeps its severity (§3.6)", async () => {
   let round = 0;
-  const llm: LlmReview = async () => {
+  const inputs: LlmReviewInput[] = [];
+  const llm: LlmReview = async (input) => {
+    inputs.push(input);
     round++;
     const b = { id: "goal", verdict: "fail" as const, severity: "major" as const, detail: "The toggle has no label.", file: "src/b.ts", line: 40 };
     return {
@@ -1055,6 +1058,12 @@ test("a check that fails for several things reports them in one round; one left 
   board = await x.deliver();
   expect(goal()).toMatchObject({ state: "failed", severity: "major", file: "src/b.ts" });
   expect(goal().also).toBeUndefined();
+  // The second round's reviewer was told every finding of the first, not only the one shown first.
+  const prompt = reviewPrompt(inputs[1]!);
+  expect(prompt).toContain("previous result: failed (major) — The button is missing. [src/a.ts:3]");
+  expect(prompt).toContain("previous result also: failed (major) — The toggle has no label. [src/b.ts:40]");
+  expect(prompt).toContain("previous result also: needs_user (major) — Deploy it to live.");
+  expect(prompt).toContain("re-check each one and report every one that still holds");
   expect(board.tasks[0]!.review).toMatchObject({ state: "rework", round: 2 });
 });
 
@@ -1174,13 +1183,40 @@ test("what was said before a long turn pushed it out of the tail is still read a
   expect(unread).toHaveBeenCalled();
 });
 
-test("a blocker that needs the user outranks major ones and survives the limit on a check's findings (§3.6)", async () => {
+test("a blocker that needs the user outranks major ones, and every decisive finding of a check is kept (§3.6)", async () => {
   const need = (severity: "major" | "blocker", detail: string): LlmVerdict => ({ id: "goal", verdict: "needs_user", severity, detail });
   const x = await setup({
     llm: async () => ({ model: "m", verdicts: [{ ...need("major", "ask 0"), also: [...[1, 2, 3, 4, 5, 6].map((n) => need("major", `ask ${n}`)), need("blocker", "Delete the live table.")] }] }),
   });
   await x.deliver("development");
-  expect((await card(x)).review!.items.find((i) => i.id === "goal")).toMatchObject({ state: "needs_user", severity: "blocker", detail: "Delete the live table." });
+  const goal = (await card(x)).review!.items.find((i) => i.id === "goal")!;
+  expect(goal).toMatchObject({ state: "needs_user", severity: "blocker", detail: "Delete the live table." });
+  expect(goal.also!.map((f) => f.detail)).toEqual([0, 1, 2, 3, 4, 5, 6].map((n) => `ask ${n}`));
+});
+
+test("a seventh major finding stays in the record and the rework message; minor ones only fill up to six (§3.6)", async () => {
+  const at = (n: number, severity: "major" | "minor" = "major"): LlmVerdict => ({ id: "goal", verdict: "fail", severity, detail: `${severity} ${n}`, file: "src/a.ts", line: n });
+  const x = await setup({
+    paths: ["src/a.ts"],
+    llm: async () => ({ model: "m", verdicts: [{ ...at(1), also: [...[2, 3, 4, 5, 6, 7, 8].map((n) => at(n)), at(9, "minor")] }] }),
+  });
+  const board = await x.deliver("development");
+  const goal = board.tasks[0]!.review!.items.find((i) => i.id === "goal")!;
+  expect(goal.also!.map((f) => f.detail)).toEqual([2, 3, 4, 5, 6, 7, 8].map((n) => `major ${n}`));
+  expect(x.sent[0]!.text).toContain("major 8 (src/a.ts:8)");
+  expect(board.events.find((e) => e.action === "review_finished")!.results!.find((r) => r.id === "goal")!.findings).toHaveLength(6);
+});
+
+test("a rework message with more findings than the send queue takes lists what fits and counts the rest (§3.7)", async () => {
+  const at = (n: number): LlmVerdict => ({ id: "goal", verdict: "fail", severity: "major", detail: `finding ${n} `.padEnd(600, "x"), file: "src/a.ts", line: n });
+  const x = await setup({ paths: ["src/a.ts"], llm: async () => ({ model: "m", verdicts: [{ ...at(1), also: Array.from({ length: 49 }, (_, i) => at(i + 2)) }] }) });
+  await x.deliver("development");
+  const text = x.sent[0]!.text;
+  expect(queuedMessageSchema.safeParse({ id: "m", at: "now", text }).success).toBe(true);
+  const listed = text.split("\n").filter((l) => l.startsWith("✗ ")).length;
+  expect(listed).toBeGreaterThan(20);
+  expect(text).toContain(`${50 - listed} more findings are not listed here: read them in flowly_get_task review.`);
+  expect(text).toContain("Fix these, rerun the checks");
 });
 
 test("a guideline edited since the previous review is judged again instead of keeping its pass (§3.7)", async () => {
