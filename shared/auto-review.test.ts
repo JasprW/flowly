@@ -29,6 +29,7 @@ import {
   conversationLine,
   userWords,
 } from "./auto-review";
+import { queuedMessageSchema } from "./composer";
 import { projectSchema, reviewSchema, type BoardEvent, type Review, type ReviewItem } from "./model";
 
 const review = (state: Review["state"], extra: Partial<Review> = {}): Review => ({
@@ -249,6 +250,26 @@ test("the rework message lists what failed in the user's words, with ids to disp
   expect(skipped).toContain("✗ c (npm test) exited 1. [id: c]");
   expect(skipped).toContain("    1 failing");
   expect(skipped).toContain("Review: skipped (a command failed)");
+});
+
+test("the rework message stays within the send queue: command output shares one budget (§3.7)", () => {
+  const tail = (n: number) => `${"line of output\n".repeat(200)}last line of c${n}`;
+  const commands = Array.from({ length: 10 }, (_, n) => item(`c${n}`, "command", "failed", { argv: ["npm", "test"], exitCode: 1, tail: tail(n) }));
+  const ask = item("goal", "goal", "needs_user", { detail: "Deploy it to live." });
+  const text = reworkMessage(review("rework", { items: [...commands, ask] }));
+  expect(queuedMessageSchema.safeParse({ id: "m", at: "now", text }).success).toBe(true);
+  for (let n = 0; n < 10; n++) expect(text).toContain(`    last line of c${n}\n`);
+  expect(text).toContain("? Does what you asked — Deploy it to live. [id: goal]");
+});
+
+test("the rework message keeps room for the needs-user lines before listing failed findings (§3.7)", () => {
+  const at = (n: number) => item(`g${n}`, "guideline", "failed", { detail: `finding ${n} `.padEnd(600, "x") });
+  const ask = item("goal", "goal", "needs_user", { detail: "Deploy it to live.".padEnd(600, ".") });
+  const text = reworkMessage(review("rework", { items: [...Array.from({ length: 40 }, (_, n) => at(n)), ask] }));
+  expect(queuedMessageSchema.safeParse({ id: "m", at: "now", text }).success).toBe(true);
+  expect(text).toContain("? Does what you asked — Deploy it to live.");
+  expect(text).toContain("more findings are not listed here");
+  expect(text.indexOf("✗ ")).toBeLessThan(text.indexOf("Needs the user"));
 });
 
 test("get_task's review lists items with kind, gating and the dispute reason; no fingerprint", () => {

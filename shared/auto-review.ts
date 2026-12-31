@@ -448,6 +448,8 @@ export const failureSummary = (review: Pick<Review, "items">) =>
 
 /** A longer message is refused by the send queue (`queuedMessageSchema`), so no rework turn would start. */
 const messageLimit = 20000;
+/** The output of all failed commands together in that message, indent included. */
+const commandOutputLimit = 8000;
 
 /**
  * The marked rework message sent to the delivering session (GUARDRAILS-SPEC §6.5). `words`: the user's own words for
@@ -459,9 +461,11 @@ export function reworkMessage(review: Review, words: ReadonlyMap<string, string>
   const judged = review.items.filter((i) => i.kind !== "command");
   if (commands.length) {
     lines.push(`Commands: ${commands.filter(itemPassed).length}/${commands.length} passed`);
-    for (const c of commands.filter((x) => x.state === "failed")) {
+    const failed = commands.filter((x) => x.state === "failed");
+    const share = Math.floor(commandOutputLimit / (failed.filter((x) => x.tail).length || 1));
+    for (const c of failed) {
       lines.push(failureLine(c));
-      if (c.tail) lines.push(...outputTail(c.tail, 2000).split("\n").map((l) => `    ${l}`));
+      if (c.tail) lines.push(outputTail(c.tail, 2000).split("\n").map((l) => `    ${l}`).join("\n").slice(-share));
     }
   }
   // Findings that no longer fit are counted instead; the margin holds the closing lines.
@@ -469,10 +473,10 @@ export function reworkMessage(review: Review, words: ReadonlyMap<string, string>
   let omitted = 0;
   const fits = (line: string) => (line.length < room ? ((room -= line.length + 1), true) : (omitted++, false));
   const listed = (state: ReviewItem["state"]) => judged.flatMap(findingsOf).filter((x) => x.state === state && decisive(x)).map((i) => failureLine(i, words)).filter(fits);
+  // What only the user can do (§3.6): the agent must not work around it. It takes its room before the findings.
+  const asks = listed("needs_user");
   if (judged.length && judged.every((i) => i.state === "skipped" || i.state === "disputed")) lines.push("Review: skipped (a command failed)");
   else lines.push(...listed("failed"));
-  // What only the user can do (§3.6): the agent must not work around it.
-  const asks = listed("needs_user");
   if (asks.length) lines.push("Needs the user (do not work around these; mention them in your delivery note):", ...asks);
   if (omitted) lines.push(`${omitted} more findings are not listed here: read them in flowly_get_task review.`);
   lines.push("Fix these, rerun the checks, update the acceptance list and deliver to In review again. If a finding is wrong, deliver with disputes=[{id, reason}].");

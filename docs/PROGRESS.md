@@ -15,6 +15,9 @@
 - The second auto review passed with four minor findings, all fixed: a failed read of an older timeline page dropped what was already read (the SDK throws); a word-overlap threshold would merge rules that differ only in "Always"/"Never"; a merge test put its case past the five a run takes; a card total in the report.
 - Still wrong on this machine: the note merged by mistake is archived until the user restores it.
 - Checks: `npm run typecheck` exit 0; `npm test` exit 0, 1797 passed, 6 skipped (185 files passed, 1 skipped). UNRUN: the installed plugin.
+- Merged as 8e6cb1b (PR #154); the installed plugin loads it without errors. CodeRabbit found the rework message could pass the send queue's 20,000 characters; 5f75ebd bounds the finding lines (`npm test` 1798 passed). The user chose not to wait for a review of that commit, and it and 246363e were not checked by the independent session.
+- Fixed after the merge (CodeRabbit's reply, user's request): failed commands' output shares 8,000 characters (9 commands with full output had passed the limit, older than #154), and needs-user lines take room before the findings (long findings had left none).
+
 
 ## Auto review rejections: wake-up turns, review strictness, guideline suggestions (card "auto review结果流程分析") — 2026-12-31
 
