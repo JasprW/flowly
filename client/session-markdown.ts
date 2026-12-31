@@ -311,7 +311,12 @@ export function parseSessionInline(text: string, marks: Marks = {}): InlinePart[
   while ((found = pattern.exec(masked))) {
     const start = found.index;
     const end = start + found[0].length;
-    const match = found.map((group) => group?.replace(/\u0001/g, "*").replace(/\u0002/g, "_"));
+    // Masking keeps every position, so each group is read back from `text`.
+    const match = found.map((group) => {
+      if (group === undefined) return group;
+      const at = start + found![0].indexOf(group);
+      return text.slice(at, at + group.length);
+    });
     if (
       (match[3] || match[10]) &&
       (wordChar(text[start - 1]) || wordChar(text[end]))

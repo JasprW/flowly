@@ -103,6 +103,8 @@ try {
 } finally {
   await browser?.close().catch(() => {});
   try {
+    // First: a running session would block the card's wrap-up.
+    if (session) await client.deleteAgent(session.id).then(() => check('session deleted', true, session.id), (e) => check('session deleted', false, String(e).slice(0, 200)));
     if (card) {
       let gone;
       for (let i = 0; ; i++) {
@@ -113,7 +115,6 @@ try {
       }
       check('card deleted', !(await task(card.id)), JSON.stringify(gone?.archived));
     }
-    if (session) await client.deleteAgent(session.id).then(() => check('session deleted', true, session.id), (e) => check('session deleted', false, String(e).slice(0, 200)));
   } finally {
     await api.dispose().catch(() => {}); await client.close().catch(() => {});
   }

@@ -183,6 +183,14 @@ test("stars later on the line do not move where an emphasized URL ends", () => {
     expect(urls(`${before}${first}**的说明`).at(-1)).toBe(first);
 });
 
+test("control characters in the text are not read as masked stars", () => {
+  expect(parseSessionInline("`a\u0001b\u0002c` https://a.io/a\u0001b").map((part) => part.text)).toEqual([
+    "a\u0001b\u0002c",
+    " ",
+    "https://a.io/a\u0001b",
+  ]);
+});
+
 test("link labels render their own marks and keep one level of brackets", () => {
   expect(parseSessionInline("[fix `x` **now**](https://a.io)")).toEqual([
     { kind: "link", text: "fix ", url: "https://a.io" },
