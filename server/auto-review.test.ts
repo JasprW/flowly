@@ -34,6 +34,7 @@ import {
 } from "./auto-review";
 import { GuardrailsService } from "./guardrails";
 import { reviewPrompt } from "./review-session";
+import { queuedMessageSchema } from "../shared/composer";
 import { AsyncQuestionTitles } from "./async-questions";
 import { ClaudeQuestions } from "./claude-questions";
 import { ReviewSnapshots } from "./review-snapshots";
@@ -1204,6 +1205,18 @@ test("a seventh major finding stays in the record and the rework message; minor 
   expect(goal.also!.map((f) => f.detail)).toEqual([2, 3, 4, 5, 6, 7, 8].map((n) => `major ${n}`));
   expect(x.sent[0]!.text).toContain("major 8 (src/a.ts:8)");
   expect(board.events.find((e) => e.action === "review_finished")!.results!.find((r) => r.id === "goal")!.findings).toHaveLength(6);
+});
+
+test("a rework message with more findings than the send queue takes lists what fits and counts the rest (§3.7)", async () => {
+  const at = (n: number): LlmVerdict => ({ id: "goal", verdict: "fail", severity: "major", detail: `finding ${n} `.padEnd(600, "x"), file: "src/a.ts", line: n });
+  const x = await setup({ paths: ["src/a.ts"], llm: async () => ({ model: "m", verdicts: [{ ...at(1), also: Array.from({ length: 49 }, (_, i) => at(i + 2)) }] }) });
+  await x.deliver("development");
+  const text = x.sent[0]!.text;
+  expect(queuedMessageSchema.safeParse({ id: "m", at: "now", text }).success).toBe(true);
+  const listed = text.split("\n").filter((l) => l.startsWith("✗ ")).length;
+  expect(listed).toBeGreaterThan(20);
+  expect(text).toContain(`${50 - listed} more findings are not listed here: read them in flowly_get_task review.`);
+  expect(text).toContain("Fix these, rerun the checks");
 });
 
 test("a guideline edited since the previous review is judged again instead of keeping its pass (§3.7)", async () => {
