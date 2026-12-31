@@ -28,7 +28,7 @@ import {
   reviewDiff,
   reviewShape,
   type Git,
-  type LlmReview,
+  type LlmReview, type LlmVerdict,
   type LlmReviewInput,
   type RunCheck,
 } from "./auto-review";
@@ -104,7 +104,7 @@ async function setup(
     lanes?: Lane[];
     exits?: Record<string, number | "spawn" | "timeout">;
     llm?: LlmReview;
-    conversation?: () => Promise<ConversationEntry[] | null>;
+    conversation?: (task?: unknown, paseo?: unknown, since?: string) => Promise<ConversationEntry[] | null>;
     entries?: GuardrailEntry[];
     items?: CardItem[];
     shape?: ChangeShape;
@@ -1025,6 +1025,90 @@ test("B1: a fail without evidence becomes na; a file in the diff, an existing re
   expect(items[3]).toMatchObject({ quote: "add a Rerun button" });
   // The rework message uses the user's words for guidelines.
   expect(x.sent[0]!.text).toContain('✗ [major] "quote of g-diff" — Wrong here. (src/a.ts:3) [id: g-diff]');
+});
+
+test("a check that fails for several things reports them in one round; one left unfixed keeps its severity (§3.6)", async () => {
+  let round = 0;
+  const llm: LlmReview = async () => {
+    round++;
+    const b = { id: "goal", verdict: "fail" as const, severity: "major" as const, detail: "The toggle has no label.", file: "src/b.ts", line: 40 };
+    return {
+      model: "m",
+      verdicts: round === 1
+        ? [{ id: "goal", verdict: "fail", severity: "major", detail: "The button is missing.", file: "src/a.ts", line: 3, also: [b, { id: "goal", verdict: "needs_user", severity: "major", detail: "Deploy it to live." }] }]
+        : [{ ...b }],
+    };
+  };
+  const x = await setup({ llm, paths: ["src/a.ts", "src/b.ts"] });
+  let board = await x.deliver("development");
+  const goal = () => board.tasks[0]!.review!.items.find((i) => i.id === "goal")!;
+  expect(goal()).toMatchObject({ state: "failed", severity: "major", file: "src/a.ts", also: [{ state: "failed", file: "src/b.ts" }, { state: "needs_user" }] });
+  const message = x.sent[0]!.text;
+  expect(message).toContain("The button is missing. (src/a.ts:3)");
+  expect(message).toContain("The toggle has no label. (src/b.ts:40)");
+  expect(message).toMatch(/Needs the user[^\n]*\n\? Does what you asked — Deploy it to live\./);
+  // The finished review keeps the text of what the built-in check sent the card back for (GUARDRAILS-SPEC §7.3).
+  expect(board.events.find((e) => e.action === "review_finished")!.results!.find((r) => r.id === "goal")!.findings).toEqual(["src/a.ts:3 — The button is missing.", "src/b.ts:40 — The toggle has no label."]);
+  // Only the first was fixed; the second sits in a file this round did not change and was named before.
+  await x.turnStarted();
+  x.repo.head = "bbbbbbbbbbbb";
+  board = await x.deliver();
+  expect(goal()).toMatchObject({ state: "failed", severity: "major", file: "src/b.ts" });
+  expect(goal().also).toBeUndefined();
+  expect(board.tasks[0]!.review).toMatchObject({ state: "rework", round: 2 });
+});
+
+test("after a person's message the previous result stands, and what they newly asked is judged in full (§3.6)", async () => {
+  const inputs: LlmReviewInput[] = [];
+  const since: (string | undefined)[] = [];
+  let said: ConversationEntry[] = ["Add a login button."];
+  let verdicts: LlmVerdict[] = [{ id: "goal", verdict: "pass", detail: "ok" }];
+  const x = await setup({
+    llm: async (input) => (inputs.push(input), { model: "m", verdicts }),
+    conversation: async (_task, _paseo, at) => (since.push(at), said),
+  });
+  const goal = async () => (await card(x)).review!.items.find((i) => i.id === "goal")!;
+  await x.deliver("development");
+  const person = async () => {
+    await x.turnStarted();
+    await x.turnEnded(true);
+  };
+
+  // Nothing new was asked: an old requirement raised now, in an unchanged file, is only minor.
+  await person();
+  verdicts = [{ id: "goal", verdict: "fail", severity: "major", detail: "The label is terse.", file: "src/a.ts" }];
+  await x.deliver("development");
+  expect(since[1]).toBeTruthy();
+  expect(inputs[1]).toMatchObject({ incremental: true, checks: [{ id: "goal", verdict: "optional" }] });
+  expect(await goal()).toMatchObject({ state: "failed", severity: "minor" });
+
+  // A new requirement: the check needs a verdict, and a finding quoting it keeps its severity.
+  await person();
+  said = [...said, { text: "Also remember the last user name.", fresh: true }];
+  verdicts = [{ id: "goal", verdict: "fail", severity: "major", detail: "The name is not remembered.", quote: "remember the last user name" }];
+  await x.deliver("development");
+  expect(inputs[2]!.checks).toMatchObject([{ id: "goal", verdict: "required" }]);
+  expect(await goal()).toMatchObject({ state: "failed", severity: "major" });
+  expect((await card(x)).review).toMatchObject({ state: "rework", round: 1 });
+
+  // Left out although something new was asked: no old pass stands in for it.
+  await person();
+  verdicts = [];
+  await x.deliver("development");
+  expect(await goal()).toMatchObject({ state: "unavailable" });
+});
+
+test("a changed title or description starts the next review over (§3.6)", async () => {
+  const inputs: LlmReviewInput[] = [];
+  const x = await setup({ llm: async (input) => (inputs.push(input), { model: "m", verdicts: [{ id: "goal", verdict: "pass", detail: "ok" }] }) });
+  await x.deliver("development");
+  await x.turnStarted();
+  await x.turnEnded(true);
+  await x.store.mutate((b) => {
+    b.tasks[0]!.description = "Also add a logout button.";
+  });
+  await x.deliver("development");
+  expect(inputs[1]!.incremental).toBeUndefined();
 });
 
 test("round 2 reads only the changes since the previous delivery and keeps what passed before (§6.3)", async () => {

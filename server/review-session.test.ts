@@ -54,7 +54,7 @@ test("review prompt carries the card, acceptance list, note, commands, every che
 
 test("round 2 reviews only the changes since the previous delivery and shows each check's previous result (§6.3)", () => {
   const prompt = reviewPrompt({ ...base, incremental: true, checks: [{ ...base.checks[1]!, previous: { state: "failed", detail: "zh-TW missing" } }] });
-  expect(prompt).toContain("This is a rework round: the diff holds only what changed since the previous delivery");
+  expect(prompt).toContain("This card was reviewed before: the diff holds only what changed since the previous delivery");
   expect(prompt).toContain("previous result: failed — zh-TW missing");
   const graded = reviewPrompt({ ...base, incremental: true, checks: [{ ...base.checks[1]!, previous: { state: "failed", severity: "major", detail: "zh-TW missing" } }] });
   expect(graded).toContain("previous result: failed (major) — zh-TW missing");
@@ -196,4 +196,21 @@ test("rework prompt lists this round's changed files and says when the list is c
   expect(cut).not.toContain("are not this round's work");
   expect(reviewPrompt({ ...base, incremental: true, changedThisRound: [], changedThisRoundTotal: 0 })).toContain("This round changed no files");
   expect(reviewPrompt({ ...base, incremental: true })).not.toContain("this round actually changed");
+});
+
+test("several entries of one check are kept together; its problems win over a pass (§3.6)", () => {
+  const out = parseReviewOutput(
+    JSON.stringify({ items: [{ id: "goal", verdict: "pass", detail: "a" }, { id: "goal", verdict: "fail", detail: "b" }, { id: "goal", verdict: "needs_user", detail: "c" }, { id: "goal", verdict: "pass", detail: "d" }] }),
+    ["goal"],
+  );
+  expect(out).toEqual([{ id: "goal", verdict: "fail", detail: "b", also: [{ id: "goal", verdict: "needs_user", detail: "c" }] }]);
+});
+
+test("the prompt asks for every problem at once, hands authorization to the user and marks new requests (§3.6)", () => {
+  const prompt = reviewPrompt({ ...base, incremental: true, conversation: ["Old ask", { text: "New ask", fresh: true }] });
+  expect(prompt).toContain("Report every blocker and major problem in this one round");
+  expect(prompt).toContain("are needs_user, never fail");
+  expect(prompt).toContain("[2] (new since the previous review) New ask");
+  expect(prompt).toContain("judge in full what they ask for");
+  expect(reviewPrompt({ ...base, incremental: true, conversation: ["Old ask"] })).not.toContain("judge in full what they ask for");
 });

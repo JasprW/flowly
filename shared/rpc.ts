@@ -808,6 +808,11 @@ export const setWorkflowFinding = defineRpc({
   output: z.object({ revision: z.number() }),
 });
 /** Writes an open skill draft into the project (INSIGHTS-REDESIGN-SPEC §4.1). */
+export const addGuidelineSuggestion = defineRpc({
+  name: "workflow-insights.add-guideline",
+  input: z.strictObject({ projectId: z.string().min(1).max(200), findingId: z.string().min(1).max(100), expectedRevision: z.number().int().min(0) }),
+  output: z.object({ revision: z.number().int() }),
+});
 export const installSkill = defineRpc({
   name: "workflow-insights.install-skill",
   input: z.strictObject({ projectId: z.string().min(1).max(200), findingId: z.string().min(1).max(100), expectedRevision: z.number().int().min(0) }),

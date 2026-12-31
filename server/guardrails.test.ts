@@ -408,6 +408,40 @@ test("a rework turn is one the user opened while the card was In review", async 
   expect(await turn("Now also add a settings toggle please", false)).toBeNull();
 });
 
+test("Flowly's own rework message is no correction and no clue (§4.1)", async () => {
+  const x = await setup();
+  const memory = new MemoryService(x.store, new SummaryStore(x.store.directory), async () => ({ summaryEnabled: true, summaryModel: "", digestEnabled: true, retroEnabled: true }), async () => "en");
+  await x.store.mutate((board) => {
+    x.store.event(board, { taskId: "t", agentId: "actor", actor: "agent", action: "status_changed", from: "development", to: "in_review", note: "done" });
+    x.store.event(board, { taskId: "t", agentId: "actor", actor: "system", action: "agent.turn_started" });
+  });
+  const timeline = [{ type: "user_message", text: "[Flowly auto review · rework 1/2]\n✗ [major] Does what you asked: the toggle is missing" }];
+  expect(memory.reworkQuote(x.identity, timeline, await x.store.read())).toBeNull();
+  await memory.recordTurn(x.identity, timeline, await x.store.read());
+  expect((await x.state()).clues).toEqual([]);
+});
+
+test("what was already learned from rework messages is dropped once, after a backup (§4.1)", async () => {
+  const x = await setup();
+  const at = new Date().toISOString();
+  const rework = "[Flowly auto review · rework 1/2] ✗ [major] the toggle is missing";
+  const item = (id: string, quote: string) => ({ id, projectId: "p", taskId: "t", text: `Item ${id}`, quote, shape: { type: "feature" as const, size: "m" as const }, count: 1, state: "open" as const, createdAt: at, updatedAt: at });
+  const clue = (id: string, text: string) => ({ id, taskId: "t", projectId: "p", at, kind: "feedback" as const, text });
+  await x.guardrails.store.update((s) => {
+    s.clues.push(clue("c1", rework), clue("c2", "Strings go in every catalog"));
+    s.items.push(item("i1", rework), item("i2", "Add the toggle too"));
+    return { value: undefined, changed: true };
+  });
+  expect(await x.guardrails.store.dropMachineRecords()).toBe(2);
+  const state = await x.state();
+  expect(state.clues.map((c) => c.id)).toEqual(["c2"]);
+  expect(state.items.map((i) => [i.id, i.state])).toEqual([["i1", "closed"], ["i2", "open"]]);
+  const removed = await readdir(join(x.store.directory, "removed"));
+  expect(removed.filter((n) => n.startsWith("machine-records-guardrails"))).toHaveLength(1);
+  expect(await x.guardrails.store.dropMachineRecords()).toBe(0);
+  expect((await x.state()).revision).toBe(state.revision);
+});
+
 test("an invalid guardrails.json is preserved and reported, never reset", async () => {
   const x = await setup();
   await mkdir(x.store.directory, { recursive: true });

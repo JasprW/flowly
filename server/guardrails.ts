@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { guardrailLearnedAction, guardrailRetiredAction, type ChangeSize, type GuardrailChange, type Project, type ReviewItem, type Task } from "../shared/model";
 import { memoryStateSchema, titleKey } from "../shared/memory";
 import { demotedReason, nextFails } from "../shared/auto-review";
+import { machineMessage } from "../shared/machine-message";
 import {
   archivedOverflow,
   catchUpLimits,
@@ -32,6 +33,7 @@ import {
   promotedGuideline,
   resolveShortId,
   retirement,
+  scopeOf,
   setState,
   textKey,
   widenScope,
@@ -128,6 +130,23 @@ export class GuardrailsStore {
       state.revision++;
       await this.write(state);
       return value;
+    });
+  }
+  /**
+   * Drops what was learned from Flowly's own messages before they were told apart from the user's (§4.1): their clues
+   * go and the open card items quoting one are closed, after a backup under `removed/`. Nothing to drop: no write.
+   */
+  dropMachineRecords(now = () => new Date().toISOString()): Promise<number> {
+    return this.update(async (state) => {
+      const clues = state.clues.filter((c) => machineMessage(c.text));
+      const items = state.items.filter((i) => i.state === "open" && machineMessage(i.quote));
+      if (!clues.length && !items.length) return { value: 0, changed: false };
+      const at = now();
+      await writeBackup(this.directory, "machine-records-guardrails", { clues, items }, at);
+      const gone = new Set(clues);
+      state.clues = state.clues.filter((c) => !gone.has(c));
+      for (const item of items) Object.assign(item, { state: "closed", updatedAt: at });
+      return { value: clues.length + items.length, changed: true };
     });
   }
   /**
@@ -535,6 +554,67 @@ export class GuardrailsService {
       caught30: caughtInWindow(flow, from),
       cardTitle: (id) => board.tasks.find((t) => t.id === id)?.title,
     });
+  }
+
+  /** The project's guidelines in any state, for the weekly run not to suggest one again (§7.3). */
+  async guidelineTexts(projectId: string): Promise<string[]> {
+    return (await this.store.read()).entries.filter((e) => e.projectId === projectId && e.kind === "guideline").map((e) => e.text);
+  }
+
+  /**
+   * A guideline the person confirmed from a weekly suggestion (§7.3): active at once, in scope for the types and sizes
+   * of the cards it came from. The same text already there is revived instead of added again.
+   */
+  async addGuideline(input: { projectId: string; text: string; taskIds: readonly string[] }): Promise<void> {
+    const board = await this.board.read();
+    const project = board.projects.find((p) => p.id === input.projectId);
+    if (!project || project.archivedAt) throw new GuardrailError("NOT_FOUND", "Project not found.");
+    if (!memoryOn(project)) throw new GuardrailError("INVALID_INPUT", "Guardrails are off for this project.");
+    const text = clip(input.text.trim(), guardrailLimits.guidelineText);
+    if (hasSecret(text)) throw new GuardrailError("MEMORY_SECRET", "This looks like it holds a secret.");
+    const cards = board.tasks.filter((t) => t.projectId === input.projectId && input.taskIds.includes(t.id));
+    const result = await this.store.update(async (state) => {
+      const at = this.iso();
+      const found = state.entries.find((e) => e.projectId === input.projectId && e.kind === "guideline" && textKey(e.text) === textKey(text));
+      if (found?.state === "active") return { value: null, changed: false };
+      let entry = found;
+      if (entry) {
+        setState(entry, "active", "revived", at);
+        bump(entry, at);
+      } else {
+        entry = {
+          id: randomUUID(),
+          projectId: input.projectId,
+          kind: "guideline",
+          text,
+          scope: scopeOf(cards.map((t) => ({ type: t.type, size: t.review?.shape?.size }))),
+          state: "active",
+          stateAt: at,
+          counts: emptyCounts(),
+          sources: cards.map((t) => ({ taskId: t.id, at })).slice(0, guardrailLimits.sources),
+          by: "learned",
+          revision: 1,
+          createdAt: at,
+          updatedAt: at,
+        };
+        state.entries.push(entry);
+      }
+      const displaced = guidelineToDisplace(state.entries, input.projectId, entry.id);
+      if (displaced) {
+        setState(displaced, "archived", "displaced", at);
+        bump(displaced, at);
+        await pruneArchived(this.store.directory, state, input.projectId, at);
+      }
+      return { value: { id: entry.id, change: found ? ("revived" as const) : ("guideline" as const), displaced }, changed: true };
+    });
+    if (!result) return;
+    // The week's changes are counted from these events (§7.6).
+    const taskId = cards[0]?.id;
+    if (taskId)
+      await this.board
+        .mutate((b) => this.board.event(b, { taskId, actor: "system", action: guardrailLearnedAction, note: clip(text, 1000), guardrail: { change: result.change, kind: "guideline", id: result.id } }))
+        .catch((e) => logFailure("Flowly guardrail event not recorded:", e));
+    if (result.displaced) await this.recordRetired([result.displaced], () => undefined);
   }
 
   /**

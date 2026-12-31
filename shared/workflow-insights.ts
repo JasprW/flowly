@@ -536,7 +536,9 @@ export function buildMaterial(input: {
 
 // ---- Model call ---------------------------------------------------------------
 
-export const findingTargets = ["paseo_script", "worktree_setup", "repo_tool", "agents_md", "skill"] as const;
+export const findingTargets = ["paseo_script", "worktree_setup", "repo_tool", "agents_md", "skill", "guideline"] as const;
+/** At most this many guideline suggestions per run (GUARDRAILS-SPEC §7.3). */
+export const MAX_GUIDELINES = 3;
 /** Targets of auto review suggestions before guardrails; stored ones are dropped when read (GUARDRAILS-SPEC §7.2). */
 const retiredTargets = ["review_rule", "review_pause"];
 /** At most this many merges per run (GUARDRAILS-SPEC §7.3). */
@@ -570,13 +572,14 @@ Rules:
 - Suggestions the owner already accepted or dismissed are listed. Do not propose them again, even reworded or narrowed. This run's findings replace the open suggestions of earlier runs, so list everything still worth doing, not only what is new.
 ${
     guardrails
-      ? `- Guardrails (see "# Guardrails" in the material) are what Flowly checks deliveries against; they grow only from what the owner sent cards back for. You never add guidelines or commands. A guideline marked "caught 5+ in 30 days" is a mistake agents keep making: suggest an "agents_md" rule or a "skill" that prevents it, citing the guideline's #id in the evidence.
+      ? `- "guideline" (a rule Flowly checks deliveries against, added only when the owner confirms your suggestion): suggest one only when "## Review findings" shows the built-in check sending 2 or more different cards back for the same kind of problem, and no guideline in the material already says it. "title" is the rule as one checkable sentence of at most 120 characters, "proposal" the same rule, "evidence" the findings it comes from, "cards" those cards. At most ${MAX_GUIDELINES}.
+- Guardrails (see "# Guardrails" in the material) are what Flowly checks deliveries against; they grow from what the owner sent cards back for and from suggestions the owner confirms. You never add commands. A guideline marked "caught 5+ in 30 days" is a mistake agents keep making: suggest an "agents_md" rule or a "skill" that prevents it, citing the guideline's #id in the evidence.
 - When two active guidelines, or two active memories, say the same thing, merge them: "merges": [{"keep": "#id", "drop": "#id", "why": "one sentence"}], at most ${MAX_MERGES}. Only ids from the material, the same kind on both sides; leave it [] when nothing overlaps.
 `
       : ""
   }- ${outputLanguageRule(language)}
 - Do not use any tools. Answer with only one JSON object and nothing else:
-{"findings":[{"target":"paseo_script|worktree_setup|repo_tool|agents_md|skill","title":"short title","evidence":"counts and card short ids","proposal":"concrete snippet or interface","benefit":"what it saves","confidence":"high|medium|low","cards":["8-char ids"],"skill":{"name":"…","description":"…","body":"…","updates":false,"change":"…"}}],${guardrails ? '"merges":[{"keep":"#id","drop":"#id","why":"…"}],' : ""}"noise":"what in the material was noise","verdict":"one or two sentences"}
+{"findings":[{"target":"paseo_script|worktree_setup|repo_tool|agents_md|skill${guardrails ? "|guideline" : ""}","title":"short title","evidence":"counts and card short ids","proposal":"concrete snippet or interface","benefit":"what it saves","confidence":"high|medium|low","cards":["8-char ids"],"skill":{"name":"…","description":"…","body":"…","updates":false,"change":"…"}}],${guardrails ? '"merges":[{"keep":"#id","drop":"#id","why":"…"}],' : ""}"noise":"what in the material was noise","verdict":"one or two sentences"}
 "skill" only for target "skill".
 
 ${material}`;
@@ -752,6 +755,8 @@ export function validateFindings(
     now: number;
     /** Skill names already in the project, and the bodies of those Flowly added (INSIGHTS-REDESIGN-SPEC §3.4). */
     skills?: { names: readonly string[]; installed: ReadonlyMap<string, string> };
+    /** Cards with review findings, and the project's guidelines: what a guideline suggestion may cite and not repeat. */
+    guidelines?: { cards: readonly string[]; texts: readonly string[] };
     redact?: RedactContext;
   },
 ): FindingDraft[] {
@@ -780,7 +785,7 @@ export function validateFindings(
     }
     if (!f.title || (!f.proposal && !skill)) continue;
     if (f.title.length > findingLimits.title || f.evidence.length > findingLimits.evidence || f.proposal.length > findingLimits.proposal || f.benefit.length > findingLimits.benefit) continue;
-    const cards = [
+    let cards = [
       ...new Set(
         f.cards
           .map((c) => c.replace(/^card\s+/i, "").slice(0, 8).toLowerCase())
@@ -788,6 +793,13 @@ export function validateFindings(
           .map((s) => byShort.get(s)!),
       ),
     ];
+    if (f.target === "guideline") {
+      // A guideline needs two cards the built-in check actually sent back, and is not one the project already has.
+      cards = cards.filter((id) => ctx.guidelines?.cards.includes(id));
+      const same = (t: string) => t.trim().toLowerCase().replace(/\s+/g, " ") === f.title.trim().toLowerCase().replace(/\s+/g, " ");
+      if (cards.length < 2 || ctx.guidelines!.texts.some(same) || out.filter((d) => d.target === "guideline").length >= MAX_GUIDELINES) continue;
+      if (ctx.redact && /<secret>|<cred>/.test(redact(f.title, ctx.redact))) continue;
+    }
     if (!cards.length || cards.length < minCards) continue;
     const draft: FindingDraft = {
       fingerprint: fingerprint(f.target, f.title),
@@ -1025,6 +1037,7 @@ export function findingDescription(f: Pick<Finding, "target" | "proposal" | "evi
     repo_tool: "Add the tool, mention it in AGENTS.md Commands, and replace one real use to prove it works.",
     agents_md: "Write it into AGENTS.md, then check it against the cited cards.",
     skill: "Write the skill or checklist, then check it against the cited cards.",
+    guideline: "Add it to the project's guidelines in Flowly.",
   };
   return [
     f.proposal,

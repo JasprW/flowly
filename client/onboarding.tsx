@@ -180,7 +180,7 @@ function GuardrailsPage() {
       <Columns>
         {[
           <Legend key="s" title={t("You send it back")} text={t("Say what is wrong, as you would anyway.")} />,
-          <Legend key="l" title={t("Flowly learns")} text={t("The second card with the same problem makes it a project guideline.")} />,
+          <Legend key="l" title={t("Flowly learns")} text={t("The second card with the same problem makes it a project guideline. Insights also suggests guidelines from what reviews keep finding; you confirm them.")} />,
           <Legend key="c" title={t("Later cards are checked")} text={t("Checked does not mean right: Done is still yours.")} />,
         ]}
       </Columns>

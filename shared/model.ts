@@ -98,7 +98,7 @@ export type Lane = z.infer<typeof laneSchema>;
 
 /** A project's automatic review of agent deliveries (AUTO-REVIEW-SPEC, GUARDRAILS-SPEC §8). */
 export const autoReviewLimits = {
-  name: 80, args: 30, arg: 500, tail: 4096, reason: 500, maxRounds: 5, detail: 600,
+  name: 80, args: 30, arg: 500, tail: 4096, reason: 500, maxRounds: 5, detail: 600, findings: 6,
 } as const;
 const reviewMaxRounds = z.number().int().min(0).max(autoReviewLimits.maxRounds);
 /** What a project-settings save sends (GUARDRAILS-SPEC §8): the switch and the rework rounds. */
@@ -158,6 +158,15 @@ export const reviewItemStates = ["queued", "running", "passed", "failed", "na", 
 export const reviewSeverities = ["blocker", "major", "minor"] as const;
 export type ReviewSeverity = (typeof reviewSeverities)[number];
 export type ReviewItemState = (typeof reviewItemStates)[number];
+/** A further finding of one check in the same round (AUTO-REVIEW-SPEC §3.6); the item's own fields hold the weightiest. */
+export const reviewFindingSchema = z.object({
+  state: z.enum(["failed", "needs_user"]),
+  severity: z.enum(reviewSeverities).optional(),
+  detail: z.string().max(autoReviewLimits.detail),
+  file: z.string().max(300).optional(),
+  line: z.number().int().nonnegative().optional(),
+});
+export type ReviewFinding = z.infer<typeof reviewFindingSchema>;
 /** One checked item of a review (GUARDRAILS-SPEC §6.4); replaces `rules`. */
 export const reviewItemSchema = z.object({
   id: z.string().max(40),
@@ -183,6 +192,7 @@ export const reviewItemSchema = z.object({
   disputeReason: z.string().max(300).optional(),
   /** A command that failed and passed when run again at the same commit (GUARDRAILS-SPEC §6.3 step 1). */
   flaky: z.boolean().optional(),
+  also: z.array(reviewFindingSchema).max(autoReviewLimits.findings - 1).optional(),
 });
 export type ReviewItem = z.infer<typeof reviewItemSchema>;
 /** A failed finding the agent disputed on delivery; kept until the card is Done or Cancelled (GUARDRAILS-SPEC §6.1, B7). */
@@ -231,6 +241,8 @@ export const reviewSchema = z.preprocess(legacyReview, z.object({
     dirty: z.boolean(),
     /** A digest of the content of the files this delivery changed (AUTO-REVIEW-SPEC §3.6); absent when git could not tell. */
     content: z.string().max(40).optional(),
+    /** A digest of the card's title and description: a later review of a changed card starts over (§3.6). */
+    brief: z.string().max(40).optional(),
   }),
   /** Finished while A1 had the card out of In review: applied when A1r brings it back unchanged (AUTO-REVIEW-SPEC §3.2). */
   held: z.literal(true).optional(),
@@ -575,7 +587,7 @@ export const eventSchema = z.object({
   /** status_changed into In review by an agent that acknowledged missing card setup (CARD-SETUP-SPEC §3.4). */
   setup: z.object({ missing: z.array(z.enum(["type", "tags", "workpad"])) }).optional(),
   /** review_finished: each item's result and kind, for the Insights counts (GUARDRAILS-SPEC §6.4); `gating: false` marks an observing command. */
-  results: z.array(z.object({ id: z.string().max(40), state: z.string().max(20), kind: z.enum(reviewItemKinds).optional(), gating: z.literal(false).optional(), severity: z.literal("minor").optional() })).max(40).optional(),
+  results: z.array(z.object({ id: z.string().max(40), state: z.string().max(20), kind: z.enum(reviewItemKinds).optional(), gating: z.literal(false).optional(), severity: z.literal("minor").optional(), findings: z.array(z.string().max(200)).max(6).optional() })).max(40).optional(),
   /** guardrail_learned / guardrail_retired: what changed (GUARDRAILS-SPEC §7.6). */
   guardrail: guardrailChangeSchema.optional(),
   at: timestamp,

@@ -1,6 +1,6 @@
 # 项目护栏：学、防、查、看的闭环（GUARDRAILS-SPEC）
 
-状态：**设计，用户 2026-10-28 批准，待实现**。卡片 `2458cff4`（重新设计 memory、insights、auto review）。本文把项目记忆（PROJECT-MEMORY-SPEC）、卡片 Workpad（WORKPAD-SPEC）、交付自动验收（AUTO-REVIEW-SPEC）和 Insights 的建议部分（INSIGHTS-REDESIGN-SPEC、WORKFLOW-INSIGHTS-SPEC）改成一条线。被取代的小节见 §12。
+状态：已实现（设计于 2026-10-28 批准）。卡片 `2458cff4`（重新设计 memory、insights、auto review）。本文把项目记忆（PROJECT-MEMORY-SPEC）、卡片 Workpad（WORKPAD-SPEC）、交付自动验收（AUTO-REVIEW-SPEC）和 Insights 的建议部分（INSIGHTS-REDESIGN-SPEC、WORKFLOW-INSIGHTS-SPEC）改成一条线。被取代的小节见 §12。
 
 前提：Auto Review 卡（`4286f00a`）的 `feat/auto-review`（`5cbb9bc`，P1–P3）是本文的基础；实现分支 `feat/guardrails` 从它分出，最终一个 PR 进 main 同时带上两者（§13）。P4 不再单独做。
 
@@ -65,6 +65,16 @@
 - 评审在第 2 轮起用 `git diff <上一轮 sha>` 做增量；上一轮通过且这一轮没给结论的项沿用通过，上一轮只记 `minor`、引用的文件本轮没改且这一轮没给结论的项沿用那条 `minor` 结果（2026-11-27）；提示里每个检查由 daemon 标明 `verdict: required` / `may be left out`（没有上一轮结果的，例如这一轮才生效的 guideline，为 required），判定与省略时的沿用同一规则。
 - 新项目与“编辑项目”的 Auto review 只有开关、成本一句和 Max rework rounds；客户端不调用 `guardrails.detect`，由 daemon 在创建项目和保存开关时识别命令（取消表单不留副作用）。
 - What's new 1.8.0 带“Turn on for this project”按钮，打开当前项目的 Auto review 设置；已有项目的 Auto review 保持关闭，新项目默认开、2 轮。
+
+### 0.5 用户的决定（2026-12-31，卡片 `1ebc5a36`）
+
+来源：打回原因分析（`docs/verification/auto-review-rejections-2026-12-31/REPORT.md` §4）。
+
+| # | 问题 | 决定 |
+| --- | --- | --- |
+| F1 | 评审反复打回同一类问题，却从不沉淀成准则 | 每周运行可以**建议**准则，用户确认后才生效（§7.3）。改动 §4.4 的“agent 和复盘不能产生准则”：仍不能自行生效 |
+| F2 | 一直通过的准则和没用的准则分不开，前者也被归档 | 去掉“评审 20 次没抓到就归档” |
+| F3 | 问答回复和开放式要求被记成每次都要查的卡片项 | 对提问的回答、在选项里做选择、没有可判定条件的开放式要求不算纠正 |
 
 ## 1. 目的
 
@@ -228,7 +238,9 @@ CardItem {
 
 ### 4.1 返工回合
 
-与记忆线索 `feedback` 同一事实（PROJECT-MEMORY-SPEC §4.0，`server/memory.ts` 的 `messageClue`）：回合由用户自己写的消息开始（不是点选的 next move 或 idea，不含密钥），且回合开始时卡片在 In review。不依赖 A1/A1r，自动状态关闭的项目同样学习。“提交并推送”“谢谢”这类回合也会进入归纳，由 §4.2 判为 `none`，不另设规则。线索存储的 15 字符下限**不适用**于返工判定：“测试没跑”四个字就是一次纠正。
+与记忆线索 `feedback` 同一事实（PROJECT-MEMORY-SPEC §4.0，`server/memory.ts` 的 `messageClue`）：回合由用户自己写的消息开始（不是点选的 next move 或 idea，不含密钥，也不是返工消息或宿主注入的文本，AUTO-REVIEW-SPEC §3.7），且回合开始时卡片在 In review。不依赖 A1/A1r，自动状态关闭的项目同样学习。“提交并推送”“谢谢”这类回合也会进入归纳，由 §4.2 判为 `none`，不另设规则。线索存储的 15 字符下限**不适用**于返工判定：“测试没跑”四个字就是一次纠正。
+
+2026-12-31 之前返工消息和后台唤醒会被当成用户的话记下来。插件启动时删掉文字是机器消息的线索，关闭引用这类文字的 `open` 卡片项，先写备份 `removed/machine-records-guardrails-*.json`；没有这类数据时不写。
 
 ### 4.2 归纳：搭卡片总结的便车
 
@@ -243,6 +255,7 @@ CardItem {
 
   指令：这一轮用户是否在纠正已交付的工作（不是追加需求、不是闲聊）？是，用一句可判断的话归纳它（`new`）；它和列表里某一条是同一件事时给出那条 id（`same`），文字原样用那一条。不是纠正回 `none`。解析容错同 TASK-SUMMARY-SPEC §3；缺字段按 `none`。
   纠正的判定（2026-10-29 实机验证后补）：用户说交付的改动“也要”“还要”“漏了”“应该”做某件本可以在这次改动里一起做的事（“新接口也要写进 README”“新文案也要进所有语言”），就是纠正，不要求用户写“你做错了”；“追加需求”只指和这次改动无关的新工作（另一个功能、另一个页面）。短句、没有主语、没有否定词都不影响判定。
+  不算纠正（2026-12-31，F3）：对 agent 提问的回答、在它给的选项里做选择、没有指明以后能检查什么的开放式要求（“再全部检查一遍”“做得更好”）。关闭了卡片总结时的补学（§7.3）用同一规则。
 
 零额外模型调用。关闭了卡片总结的项目没有即时学习，只在每周运行里补（§7.3）。
 
@@ -267,7 +280,7 @@ CardItem {
 - Done 复盘：触发、跳过、运行位置、输入、通用性检验、0–1 条，全部沿用 PROJECT-MEMORY-SPEC §4.2；结果直接 active，`by: "retro"`。
 - 人手写：Guardrails 页 Add。
 
-备忘只注入，不参与评审。agent 和复盘不能产生准则或命令。
+备忘只注入，不参与评审。agent 和复盘不能产生准则或命令；每周运行只能建议准则，用户确认后生效（§7.3，F1）。
 
 ### 4.5 命令检查
 
@@ -326,6 +339,7 @@ Project memory (<n> of <m> shown, flowly_recall finds the others):
 
 触发、排队、状态机（Reviewing / Passed / Rework / Failed / Unavailable / Cancelled）、退回目标阶段、返工计数、投递、指纹、硬删除，全部沿用 AUTO-REVIEW-SPEC §3 和 §5。改动：
 
+- 一个检查可以有多条决定性意见（`also`）、轮次归 1 后的评审沿用上一次结果、授权与现场验证记 `needs_user`：见 AUTO-REVIEW-SPEC §3.7。
 - **去掉 L1**：`flowly_update_status(in_review)` 不再返回 `WORKPAD_OPEN` 或 `WORKPAD_FAILING`，`acknowledgeOpen` 只对 `SETUP_INCOMPLETE` 有效（CARD-SETUP-SPEC §3.4；“workpad 缺失”改为“验收清单缺失”）。
 - 交付调用新增可选 `disputes?: [{ id, reason ≤300 }]`：id 必须是本卡最近一次评审里 `failed` 且参与判定（`gating`）的项（2026-11-26 加：observing 和共享目录里的命令失败不退回，不能争议），或已在 `task.disputes` 里的项（重复提交幂等），否则 `INVALID_INPUT`。接受的争议写进 `task.disputes: [{ id, kind, name, reason, round, at, sha?, argv?, finding? }]`（≤10 条，随卡保留，不改 task revision 之外的语义；B7）：`sha` 是该项失败的那次评审的 `fingerprint.sha`，`argv` 是命令当时跑的参数（只有命令有），`finding` 是那条意见（≤600 字：判断类检查的 `detail` 加 `file:line`，命令为 “exited N” 或 “timed out”）。再次提交同一 id 时更新理由；该项在最近一次评审里又 `failed` 时，同时换成这次的 `round`、`sha`、`argv` 和 `finding`。争议只针对那一条意见，不让整项检查免检（E1，§6.3）。被争议的项在之后的评审里再次 `failed` 且参与判定时（共享目录里只给人看的命令失败不算），这条争议随评审结果一起移除（评审拿到了理由仍判 fail，或代码换了命令仍失败）；agent 可以对新的意见再提争议。卡进入 Done / Cancelled 时按 §6.6 记账后清空；人把卡拖回工作阶段不清空（争议还在，等下一次评审）。
 - 交付调用新增可选 `worktree`：改动在卡片仓库的另一个 git worktree 里时，填它的路径或分支，评审在那里跑命令、读 diff（AUTO-REVIEW-SPEC §3.4）。
@@ -369,11 +383,11 @@ Project memory (<n> of <m> shown, flowly_recall finds the others):
    - 返工第 2 轮起：评审输入只给上一轮交付以来的增量 diff（`git diff <上一轮 sha>`）加上一轮的结果，指令写明（2026-11-26）：复查上一轮没通过的项，仍以同样原因不通过的保持原来的 severity；其余只找本轮改动引入的回归，与本轮改动无关的新问题只能记 `minor`；不重复已经通过的。daemon 兜底：上一轮通过或只记了 `minor` 的项这一轮判 `fail` 时，`file` 不在本轮改动过的路径里就降为 `minor`（`reason` “Not caused by this round's changes.”）。本轮改动过的路径：git 从上一轮 sha 列出的路径中，内容和上一轮开始时的快照不同的那些（AUTO-REVIEW-SPEC §3.6）。上一轮没通过的项这一轮因新问题判 `fail`、引用的文件本轮没改时，同样降为 `minor`，同一文件里与上一轮不同的意见也一样（同一文件时行号相差 ≤ 20 行或没写行号算同一意见，保持原 severity；用户 2026-11-27 决定）；有快照时评审前就把本轮改动过的路径列进提示（AUTO-REVIEW-SPEC §3.6，2026-11-27）。
    - 卡片专属项连续 3 次决定性地不通过、意见两两不同时，第 3 次起 `gating: false`（AUTO-REVIEW-SPEC §3.6）。
    - 争议（E1，2026-11-26 改；之前是“不交给评审 session，直接记为 `disputed`”）：`task.disputes` 里的判断类检查照样交给评审 session 判定。这一项的输入附上被争议的那条意见（`finding`、所在轮次）和 agent 的理由，指令写明：这条意见被 agent 争议过，没有争议没回答的新证据时，不要以同一条意见再判 fail；有新证据时在 `detail` 里说明新在哪里；别的问题照常判。结果照常记（`passed` / `failed` / `na`），条目带 `disputeReason` 供人查看。返工第 2 轮起，仍在 `task.disputes` 里的项必须由评审重新给结论，不沿用上一轮的通过或 `minor` 结果（提示词写明；评审没给时记 `unavailable`）。命令的争议见步骤 1。
-3. **总判定**：有决定性的 `failed` → 不通过（R1，或到上限、到每卡 10 次评审时 R2）；否则有参与判定的 `unavailable` → Unavailable；否则有决定性的 `needs_user` → Needs you（卡片留在 In review，进 Attention，不返工，AUTO-REVIEW-SPEC §3.2）；否则 Passed。`disputed` 与 `minor` 不算不通过。
+3. **总判定**：有决定性的 `failed` → 不通过（R1，返工用完时 R2）；否则有参与判定的 `unavailable` → Unavailable；否则有决定性的 `needs_user` → Needs you（卡片留在 In review，进 Attention，不返工，AUTO-REVIEW-SPEC §3.2）；否则 Passed。`disputed` 与 `minor` 不算不通过。
 
 参与判定的集合（B4）：命令与内置检查总是参与；准则和专属项只在 Guardrails 开着时参与（host `features.memory` 为开且 `Project.memory !== false`）。关闭时它们也不注入、不学、不显示在 `get_task.guardrails` 里。
 
-评审 session 建在卡片 workspace 里，provider 原生加载仓库的 `AGENTS.md` / `CLAUDE.md`，不再单独喂 `guidance`。模型：Settings → Models 的 Review model，未设置时用 Summary models 列表（Haiku 优先），不回退到项目默认的 agent 模型；评审记录写 `model` 与 `tokens`，卡片的评审区块显示。
+评审 session 建在卡片 workspace 里，provider 原生加载仓库的 `AGENTS.md` / `CLAUDE.md`，不再单独喂 `guidance`。模型：Settings → Models 的 Review model，未设置时用 Summary models 列表（Haiku 优先），不回退到项目默认的 agent 模型；评审记录写 `model`，卡片的评审区块显示。
 
 ### 6.4 评审记录
 
@@ -388,12 +402,13 @@ Review {
             state: "queued" | "running" | "passed" | "failed" | "na" | "needs_user" | "disputed" | "skipped" | "unavailable",
             severity?: "blocker" | "major" | "minor",            // failed / needs_user（2026-11-26）
             ms?, argv?, exitCode?, timedOut?, tail?, detail?, file?, line?, reason?, disputeReason?,
+            also?: [{ state: "failed" | "needs_user", severity?, detail, file?, line? }],  // 同一检查的其他问题，≤5
             flaky? }],                                        // 命令第一次失败、同一 sha 上重跑通过（§6.3）
-  model?, tokens?: { in, out, costUsd? },
+  model?,
   startedAt, finishedAt? }
 ```
 
-`rules` 改名 `items`。`review_finished` 事件的 `results` 带每项 `{ id, kind, state, gating?, severity? }`（`severity` 只在 `minor` 时写，Insights 按 §6.3 的总判定读）。评审状态多了 `needs_user`，指纹多了 `content`，另有 `held`（AUTO-REVIEW-SPEC §3.2、§8.2）。
+`rules` 改名 `items`。`review_finished` 事件的 `results` 带每项 `{ id, kind, state, gating?, severity? }`（`severity` 只在 `minor` 时写，Insights 按 §6.3 的总判定读）。内置检查决定性地 `failed` 时另带 `findings: string[]`（≤6 条、每条 ≤200 字的意见与位置，含密钥的丢掉），供每周运行看哪类问题反复出现（§7.3）。评审状态多了 `needs_user`，指纹多了 `content`，另有 `held`（AUTO-REVIEW-SPEC §3.2、§8.2）。
 
 ### 6.5 返工消息
 
@@ -409,7 +424,7 @@ Needs the user (do not work around these; mention them in your delivery note):
 Fix these, rerun the checks, update the acceptance list and deliver to In review again. If a finding is wrong, deliver with disputes=[{id, reason}].
 ```
 
-（2026-11-26）只列决定性的不通过，每行带 `[severity]`；`minor` 不进消息；有决定性的 `needs_user` 时另起一段列出。
+（2026-11-26）只列决定性的不通过，每行带 `[severity]`，一个检查有几个问题就有几行（2026-12-31）；`minor` 不进消息；有决定性的 `needs_user` 时另起一段列出。
 
 ### 6.6 三个信号与计数
 
@@ -431,11 +446,12 @@ Fix these, rerun the checks, update the acceptance list and deliver to In review
 | 条件 | 动作 |
 | --- | --- |
 | 准则 30 天内 `misfire ≥ 2` | paused，`"misfired twice in 30 days"` |
-| 准则 `reviews ≥ 20` 且 `caught = 0` 且 90 天内没有 `missed` | archived，`"never caught anything"` |
 | 准则被 §4.3 匹配到 | 复活 |
 | 命令：§4.5 | |
 | 备忘 90 天没有 `usedAt`（从未用过的从创建算） | archived，`"unused for 90 days"` |
 | 上限：§3.4 | 挤出 |
+
+准则不因为“一直通过、没抓到过”归档（2026-12-31，F2）：开工时 session 已经拿到准则，通过可能正是它起了作用。
 
 ## 7. 看：workpad 与 Insights
 
@@ -445,7 +461,7 @@ Fix these, rerun the checks, update the acceptance list and deliver to In review
 
 1. **Acceptance**：agent 开工时写的验收清单（3–5 条，`done` 可由 agent 或人勾），仍是 agent 对“做到什么算完”的承诺，评审当上下文读，不当门槛。
 2. **This card**：本卡的 `open` 专属项，每条显示原话和退了几次；`promoted` 的显示“已成为项目准则”。
-3. **Review**：最近一次评审，按 失败、争议、通过/不适用 排序；命令行显示命令与耗时，判断类的行显示依据与文件位置；观察中的命令标 “observing”；共享工作区注明；头部显示轮次、模型、token。有 **Rerun**（条件同 AUTO-REVIEW-SPEC §9.2）。
+3. **Review**：最近一次评审，按 失败、争议、通过/不适用 排序；命令行显示命令与耗时，判断类的行显示依据与文件位置；观察中的命令标 “observing”；共享工作区注明；头部显示轮次、模型。有 **Rerun**（条件同 AUTO-REVIEW-SPEC §9.2）。
 4. **Plan**：来自原生 todo，不变（免费）。
 
 去掉：Checks（自报验证）、Confusions（agent 改用提问工具）、环境戳、新鲜度、“Delivered with N open items”。卡面信号只剩 `Acceptance n/m` 和评审状态（Checked / Sent back / Review failed / Review unavailable）；评审进行中不占信号行，由下面的指示条表示。
@@ -489,12 +505,14 @@ Fix these, rerun the checks, update the acceptance list and deliver to In review
 
 1. **确定性，不调用模型**：§4.5 的命令重识别；§6.7 的退出判断。
    - 例外：关闭了卡片总结的项目，用近 7 天的 `feedback` 线索做一次补学。把这些线索当返工回合，走 §4.2 的归纳，用 Summary model 一次处理最多 30 条；这是本步唯一的模型调用，开着卡片总结的项目没有它。
-2. **素材**：在 INSIGHTS-REDESIGN-SPEC §3.2 之外加一节 `Guardrails`：每条准则的文字、范围、计数、来源卡；近 30 天每张卡的评审结果摘要；`open` 的专属项。
-3. **模型输出**新增两类，校验后由 daemon 执行：
+2. **素材**：在 INSIGHTS-REDESIGN-SPEC §3.2 之外加一节 `Guardrails`：每条准则的文字、范围、计数、来源卡；近 30 天每张卡的评审结果摘要；`open` 的专属项；内置检查打回的意见（`## Review findings`，新的在前，≤60 行，2026-12-31）。
+3. **模型输出**新增三类，校验后由 daemon 处理：
    - `merges: [{ keep: id, drop: id, why ≤200 }]` ≤5：两条准则或两条备忘讲的是同一件事。daemon 把 `drop` 归档（`"merged"`，`supersededBy: keep`），计数相加，来源合并，范围取并。两个 id 都必须是本项目 active 条目，否则丢弃。
    - `agents_md` 建议（已有类别）可以引用准则：30 天 `caught ≥ 5` 的准则说明 agent 一直在犯，光靠评审拦不划算，运行起草一条 AGENTS.md 规则或一个 skill（已有类别）。用户采纳 AGENTS.md 建议（Create card 或复制）后，可以在 Guardrails 页把这条准则归档（`"promoted"`）；问题复发时 §4.3 会把它学回来。
 
-   运行不能新建准则或命令；输出里出现这类内容时丢弃。
+   - `guideline` 建议（2026-12-31，F1）：只在 Guardrails 开着时向模型要。校验：引用的卡里至少两张在近 30 天被内置检查打回过（有 `findings`）；文字与本项目任何状态的准则都不相同（忽略大小写与空白）；不含密钥；每次最多 3 条。它进 Insights 的 Other suggestions（有未处理的准则建议时该组默认展开），按钮是 **Add guideline** 和 Dismiss。用户点 Add guideline 后 daemon 新建 active 准则（`by: "learned"`，范围取引用卡的类型与大小之并，来源为这些卡，不带原话），同文字的 paused / archived 准则改为复活，超过上限照 §3.4 挤出，记 `guardrail_learned`。建议标 accepted，不建卡。
+
+   运行不能自行新建准则或命令；命令建议和未经确认的准则一律不生效。
 
 ### 7.4 Guardrails 页与 Memory 页（D10）
 
@@ -502,7 +520,7 @@ Fix these, rerun the checks, update the acceptance list and deliver to In review
 
 - 顶部两个分段：**Commands**、**Guidelines**；每段内按 active（observing）、paused、archived 分组，archived 默认收起。
 - 命令行：名称、命令原文、状态（observing 时显示 `observing 1/3`）、最近结果；菜单：Edit、Pause / Resume、Delete。段尾 **Add command**。
-- 准则行：原话（引用样式）、归纳句、范围 chip（类型、大小；`all` 不显示）、`caught 4 · missed 1 · misfire 0`、来源卡（可点）；菜单：Edit、Pause / Resume、Archive、Delete。paused 和 archived 的显示 `stateReason`。不提供 Add：准则只从退卡长出来；用户想加规则就在卡里退回时说。
+- 准则行：原话（引用样式）、归纳句、范围 chip（类型、大小；`all` 不显示）、`caught 4 · missed 1 · misfire 0`、来源卡（可点）；菜单：Edit、Pause / Resume、Archive、Delete。paused 和 archived 的显示 `stateReason`。不提供 Add：准则从退卡长出来，或来自用户确认过的每周建议（§7.3）；用户想加规则就在卡里退回时说。
 - 空状态：“Nothing learned yet. Send a card back with what is wrong; Flowly checks the next cards for it.”
 
 **Memory 页**（保留旧名 Memory、旧入口；条目是 `kind: "note"` 的 entry）。入口：总览栏 **Memory** chip（本周新增数，没有时不显示数字），快捷键 `M`；项目菜单同名。
@@ -534,6 +552,7 @@ Memory / Guardrails 页本身也沿用 `board.changes`：健康在线停用原5/
 | `guardrails.detect` | `{ projectId }` | §4.5 开启时的识别，不执行命令 |
 | `guardrails.retro` | `{ taskId }` | 手动复盘（保留给开发者，不在界面上） |
 | `reviews.rerun` | `{ taskId }` | 不变 |
+| `workflow-insights.add-guideline` | `{ projectId, findingId, expectedRevision }` | 确认一条准则建议（§7.3），返回 `{ revision }`；建议已处理或 revision 不符时报错 |
 | `insights.guardrails` | `{ projectId, tz }` | 近 14 天的闭环账（§7.2）：`{ deliveries, reviewed, firstPass, judged, misfires, changes: { learned, widened, revived, retired, observing } }`。`deliveries` 为 agent 的交付次数，`reviewed` 为其中被评审的，`firstPass` 为第一轮 Passed 的，`judged` 为判断类 `failed` 之和（30 天），`misfires` 为同期误判之和，`changes` 为本周 `guardrail_*` 事件的计数加当前 observing 命令数。daemon 从流转日志、`review_finished.results` 与 `guardrail_*` 事件算出；阶段 B 提供，客户端只渲染 |
 | `insights.*`、`workflow-insights.*`、`summaries.*`、`workpads.*` | | 不变，`workpads.check` 只剩 acceptance |
 
@@ -543,7 +562,7 @@ Memory / Guardrails 页本身也沿用 `board.changes`：健康在线停用原5/
 
 | action | actor | 何时 | note |
 | --- | --- | --- | --- |
-| `guardrail_learned` | system | 新建专属项、升级为准则、复活、扩大范围 | 文字与种类 |
+| `guardrail_learned` | system | 新建专属项、升级为准则、用户确认准则建议、复活、扩大范围 | 文字与种类 |
 | `guardrail_retired` | system | 自动暂停、归档、挤出、合并 | 原因 |
 | `memory_proposed` | agent / system | `flowly_remember`、复盘（现在直接生效） | 标题 |
 | `review_started`、`review_finished`、`status_changed` R1/R2 | | 不变 | |
@@ -581,6 +600,7 @@ skill（`server/skill-source.ts` 与 `skills/flowly/SKILL.md`）：
 ## 10. 引导、What's new、遥测、i18n
 
 - **导览**（ONBOARDING-SPEC）：第 2 页 Built in 加一句 **Auto review**（不加开关，B3）：“Deliveries are checked before they reach you and go back to the agent when they fall short. Each review uses tokens; turn it off per project.”；第 3 页 Project memory 改为 **Guardrails**（开关仍是 `features.memory`），示例换成“你退卡的一句话 → 下一张卡被查”的两行；More features 里的 Workpad 一句改为验收清单，Auto review 一句去掉“Flowly can suggest the checks”。
+- **提示**（2026-12-31 加 `guideline-suggestion`：当前项目有未处理的准则建议，“Reviews keep finding the same problem. Open Insights to add it as a guideline.”，排在 `first-guardrail` 之后；导览 Guardrails 页的 “Flowly learns” 一句同时提到 Insights 的建议需要确认）。
 - **提示**：`first-memory-candidate` 删除；新增 `first-guardrail`：项目第一次出现升级为准则的 `guardrail_learned`（第一条准则）且没打开 Guardrails 页时，“Flowly learned a check from a card you sent back. Open Guardrails to see what it checks now.”，优先级在 `auto-review` 之后；`review-suggest` 删除；`first-workpad` 文案改为验收清单。`tipIds`、`tipText`、`nextTip`、`onboarding-logic.test.ts`、提示表同步。
 - **What's new 1.8.0**（覆盖 P3 已写的那条）：
   - “Auto review checks every delivery before it reaches you and sends it back to the agent when it falls short. On for new projects.”
@@ -637,8 +657,8 @@ skill（`server/skill-source.ts` 与 `skills/flowly/SKILL.md`）：
 - 范围：类型与大小的判断；卡片无类型；`"all"`。
 - 评审：observing 命令不参与总判定；无文件证据的 `fail` 降为 `na`；第 2 轮只给增量；`disputes` 的 id 校验与 `disputed` 状态；总判定；`review_finished.results`。
 - 信号：抓到、漏掉、误判各自的事实序列；争议被返工匹配时记抓到不记误判。
-- 退出：误判 2 次暂停；20 次评审没抓到归档；复活；命令 3 次 unavailable 暂停、脚本消失暂停；观察期转 active；备忘 90 天归档。
-- 每周运行：重识别加使用证据才加入；`merges` 校验与执行；运行输出里的新准则被丢弃；关闭卡片总结的项目补学。
+- 退出：误判 2 次暂停；评审 200 次全部通过的准则仍为 active；复活；命令 3 次 unavailable 暂停、脚本消失暂停；观察期转 active；备忘 90 天归档。
+- 每周运行：重识别加使用证据才加入；`merges` 校验与执行；运行输出里的准则只作为建议、确认后才建，引用的卡不足两张或与已有准则同文字的丢弃；关闭卡片总结的项目补学。
 - 注入与 `get_task`：准则按类型筛、备忘预算不变；`guardrails` 字段；`memory.candidates` 不存在。
 - 工具：`flowly_update_status(in_review)` 不再 `WORKPAD_OPEN` / `WORKPAD_FAILING`；`disputes` 非法 → `INVALID_INPUT`；`flowly_update_workpad` 只收 acceptance，旧字段 → `WORKPAD_INVALID`；`flowly_remember` 即时 active、`supersedes` 即时归档；`flowly_propose_review_rules` 不在工具列表。
 - RPC：`guardrails.*` 的 revision 冲突、删除备份、级联；去掉的 RPC 不存在。
