@@ -285,7 +285,7 @@ CardItem {
 ### 4.5 命令检查
 
 - **项目创建时和开关打开时**：`guardrails.detect` 从仓库识别（规则同 AUTO-REVIEW-SPEC §6.1：package.json scripts 按锁文件选包管理器、Cargo、go、pytest、Makefile；白名单名字 `test*`、`lint*`、`typecheck`、`type-check`、`tsc`、`check`、`vet`；跳过 `watch`；最多 6 条）。识别到的直接以 `state: "observing"`、`by: "detect"` 写入，不用勾选（B3）：观察期内只报结果不退卡，所以第一印象不会是误退；表单在开关下方只显示一行识别结果（“Checks found: typecheck, lint, test”），不满意去 Guardrails 页删或暂停。新建项目的识别在 `projects.create` 里按 `primaryPath` 做，开关从关到开时在 `projects.update` 里做；已有同名命令时不重复加。
-- **每周**（§7.3 的运行开始前，不调用模型）重新识别。新命令同时满足两条才加入：在清单的白名单里；近 30 天 agent 在至少 3 张不同的卡上跑过它（命令记录 `commands/<projectId>.jsonl`，按规范化 key 匹配，WORKFLOW-INSIGHTS-SPEC §3.2）。加入时 `state: "observing"`，`observe: { reviews: 0, passed: 0 }`。
+- **每周**（§7.3 的运行开始前，不调用模型）重新识别。新命令同时满足两条才加入：在清单的白名单里；近 30 天 agent 在至少 3 张不同的卡上跑过它（命令记录 `commands/<projectId>.jsonl`，按规范化 key 匹配，WORKFLOW-INSIGHTS-SPEC §3.2）。加入时 `state: "observing"`，`observe: { reviews: 0, passed: 0 }`。 只看项目的 Auto review 开关，不看 Guardrails 开关（命令属于评审，§6.3 B4）。
 - **观察期**：观察中的命令在评审里照跑并显示结果，但不参与总判定。`reviews ≥ 3` 且 `passed ≥ 1` 时转 active；连续 3 次 `unavailable`（起不来、超时）转 paused（`"cannot run"`）。
 - **退出**：清单里找不到对应脚本时 paused（`"script missing"`）；active 的命令连续 3 次 `unavailable` 时 paused。改名的脚本走新命令的路进来。
 - 手动增删改保留在 Guardrails 页，不要求。
@@ -507,7 +507,7 @@ Fix these, rerun the checks, update the acceptance list and deliver to In review
    - 例外：关闭了卡片总结的项目，用近 7 天的 `feedback` 线索做一次补学。把这些线索当返工回合，走 §4.2 的归纳，用 Summary model 一次处理最多 30 条；这是本步唯一的模型调用，开着卡片总结的项目没有它。
 2. **素材**：在 INSIGHTS-REDESIGN-SPEC §3.2 之外加一节 `Guardrails`：每条准则的文字、范围、计数、来源卡；近 30 天每张卡的评审结果摘要；`open` 的专属项；内置检查打回的意见（`## Review findings`，新的在前，≤60 行，2026-12-31）。
 3. **模型输出**新增三类，校验后由 daemon 处理：
-   - `merges: [{ keep: id, drop: id, why ≤200 }]` ≤5：两条准则或两条备忘讲的是同一件事。daemon 把 `drop` 归档（`"merged"`，`supersededBy: keep`），计数相加，来源合并，范围取并。两个 id 都必须是本项目 active 条目，否则丢弃。
+   - `merges: [{ keep: id, drop: id, why ≤200 }]` ≤5：两条准则或两条备忘讲的是同一件事。daemon 把 `drop` 归档（`"merged"`，`supersededBy: keep`），计数相加，来源合并，范围取并。两个 id 都必须是本项目 active 条目，否则丢弃；`drop` 是置顶备忘时也丢弃（置顶的不会被合并掉）。
    - `agents_md` 建议（已有类别）可以引用准则：30 天 `caught ≥ 5` 的准则说明 agent 一直在犯，光靠评审拦不划算，运行起草一条 AGENTS.md 规则或一个 skill（已有类别）。用户采纳 AGENTS.md 建议（Create card 或复制）后，可以在 Guardrails 页把这条准则归档（`"promoted"`）；问题复发时 §4.3 会把它学回来。
 
    - `guideline` 建议（2026-12-31，F1）：只在 Guardrails 开着时向模型要。校验：引用的卡里至少两张在近 30 天被内置检查打回过（有 `findings`）；文字与本项目任何状态的准则都不相同（忽略大小写与空白）；不含密钥；每次最多 3 条。它进 Insights 的 Other suggestions（有未处理的准则建议时该组默认展开），按钮是 **Add guideline** 和 Dismiss。用户点 Add guideline 后 daemon 新建 active 准则（`by: "learned"`，范围取引用卡的类型与大小之并，来源为这些卡，不带原话），同文字的 paused / archived 准则改为复活，超过上限照 §3.4 挤出，记 `guardrail_learned`。建议标 accepted，不建卡。

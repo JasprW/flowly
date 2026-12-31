@@ -574,7 +574,8 @@ export function mergePair(entries: readonly GuardrailEntry[], projectId: string,
   const active = entries.filter((e) => e.projectId === projectId && e.state === "active" && (e.kind === "guideline" || e.kind === "note"));
   const keep = resolveShortId(merge.keep, active);
   const drop = resolveShortId(merge.drop, active);
-  if (!keep || !drop || keep.id === drop.id || keep.kind !== drop.kind) return null;
+  // A pinned note is never taken out of use by a suggestion (§3.4).
+  if (!keep || !drop || keep.id === drop.id || keep.kind !== drop.kind || drop.pinned) return null;
   return { keep, drop };
 }
 const later = (a: string | undefined, b: string | undefined) => (!a ? b : !b ? a : a > b ? a : b);

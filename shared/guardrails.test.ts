@@ -310,6 +310,10 @@ describe("weekly run pieces (§7.3)", () => {
     expect(mergePair(entries, "p", { keep: "#aaaaaaaa", drop: "#eeeeeeee" })).toBeNull();
     expect(mergePair(entries, "p", { keep: "#aaaaaaaa", drop: "#aaaaaaaa" })).toBeNull();
     expect(mergePair(entries, "p", { keep: "#aaa", drop: "#bbbbbbbb" })).toBeNull();
+    // A pinned note may be kept, never dropped.
+    const notes = [g("aaaaaaaa-1", { kind: "note", noteKind: "pitfall", scope: undefined }), g("bbbbbbbb-2", { kind: "note", noteKind: "pitfall", scope: undefined, pinned: true })];
+    expect(mergePair(notes, "p", { keep: "#aaaaaaaa", drop: "#bbbbbbbb" })).toBeNull();
+    expect(mergePair(notes, "p", { keep: "#bbbbbbbb", drop: "#aaaaaaaa" })?.drop.id).toBe("aaaaaaaa-1");
   });
 
   test("a merge sums counts, keeps both sources, widens the scope and archives the dropped one as merged", () => {
