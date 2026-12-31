@@ -15,6 +15,7 @@
 - PR #152 CodeRabbit: literal U+0001/U+0002 in a message are no longer read back as masked stars; the click script deletes its session before its card. Not changed: emphasis nested in the same marker (`**a *b* c**`) stays literal, as before; SESSION-UX-SPEC §8 says so.
 - Checks: `npm run typecheck` exit 0; `npm test` 1772 passed, 6 skipped.
 - Clicks in the web client: five file links in a card description, and two relative file links plus six bare URLs in a session transcript, opened the right target and line ([report](verification/link-rendering-2026-12-31/report.md)). Compact width, desktop window and phone UNRUN.
+- After the merge: a bare URL keeps a trailing `)` whose `(` is in the URL, at any depth (`wiki/Foo_(bar_(baz))`; auto review sent back the first version, which kept one level only). `npm run typecheck` exit 0; `npm test` 1773 passed, 6 skipped; the session click check passed with both links.
 - Onboarding and telemetry need no changes for this rendering fix.
 
 ## Card side panel and sessions load slowly (card "任务卡片、session加载慢") — 2026-12-30

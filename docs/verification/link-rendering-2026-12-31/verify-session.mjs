@@ -19,6 +19,8 @@ const REPLY = [
   '*see https://example.com/wiki/foo*中文 now*',
   '**https://example.com/guide**的说明，另见 https://example.com/src/**/index',
   '**https://example.com/docs**的说明，另见 https://example.com/中文?q=a**b&x=**index',
+  '(see https://example.com/wiki/Foo_(bar))',
+  '(see https://example.com/wiki/Foo_(bar_(baz)))',
 ].join('\n\n');
 const client = new DaemonClient({ ...localDaemonOptions(`${homedir()}/.paseo`), clientId: `verify-${randomUUID()}`, clientType: 'cli', appVersion: '0.23.1', connectTimeoutMs: 10000, reconnect: { enabled: false } });
 const api = createPaseoApi(client);
@@ -54,7 +56,7 @@ try {
   for (const end = Date.now() + 120000; Date.now() < end; await new Promise((r) => setTimeout(r, 1000))) {
     const idle = (await api.agents.ref(session.id).refresh())?.agent?.status === 'idle';
     reply = (await api.agents.ref(session.id).timeline.refetch({ direction: 'tail', limit: 20, projection: 'projected' })).entries.filter((e) => e.item.type === 'assistant_message').map((e) => e.item.text).join('');
-    if (idle && reply.includes('x=**index')) break;
+    if (idle && reply.includes('Foo_(bar_(baz)))')) break;
   }
   check('session replied with the links', reply.includes('limiter.js#L9') && reply.includes('foo*bar'), JSON.stringify(reply));
 
@@ -89,7 +91,7 @@ try {
     await shot(s, `${out}session-opened-${file.replace(/\W/g, '-')}.png`);
     await s.context.close();
   }
-  for (const url of ['https://example.com/search?q=foo*bar', 'https://example.com/wiki/foo*中文', 'https://example.com/guide', 'https://example.com/src/**/index', 'https://example.com/docs', 'https://example.com/中文?q=a**b&x=**index']) {
+  for (const url of ['https://example.com/search?q=foo*bar', 'https://example.com/wiki/foo*中文', 'https://example.com/guide', 'https://example.com/src/**/index', 'https://example.com/docs', 'https://example.com/中文?q=a**b&x=**index', 'https://example.com/wiki/Foo_(bar)', 'https://example.com/wiki/Foo_(bar_(baz))']) {
     const { s, output } = await transcript();
     const popup = s.context.waitForEvent('page', { timeout: 10000 });
     await output.getByRole('link', { name: url, exact: true }).click();

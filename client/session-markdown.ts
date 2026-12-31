@@ -214,8 +214,15 @@ const wideStops = String.raw`—‘’“”…\u3001\u3002\u3008-\u3011\u3014-\
 const urlEnds = String.raw`\s<>${wideStops}`;
 const bareUrl = (stops: string) =>
   String.raw`https?:\/\/[^${stops}${urlEnds}]*[^.,;:!?)\]'"*_${urlEnds}]`;
-// Code, links and URLs, whose own * and _ are text. A bare URL is group 6.
-const atoms = new RegExp([codeSpan, markdownLink, angleUrl, `(${bareUrl("")})`].join("|"), "g");
+// Drops the punctuation closing the sentence around a URL; a ) whose ( is in the URL stays.
+function trimUrl(url: string, trailing = /[.,;:!?)\]'"*_]/) {
+  let unopened = url.split(")").length - url.split("(").length;
+  let end = url.length;
+  while (trailing.test(url[end - 1]) && (url[end - 1] !== ")" || unopened-- > 0)) end--;
+  return url.slice(0, end);
+}
+// Code, links and URLs, whose own * and _ are text. A bare URL is group 6, not yet trimmed.
+const atoms = new RegExp([codeSpan, markdownLink, angleUrl, String.raw`(https?:\/\/[^${urlEnds}]+)`].join("|"), "g");
 // A * that may still belong to the URL around it, as in q=foo*bar or src/**/x.
 const urlGoesOn = /^(?:[A-Za-z0-9\/?#&=%+~_-]|\.[A-Za-z0-9])/;
 // Stars inside these are never emphasis.
@@ -261,7 +268,10 @@ function starsClose(before: string, after: string, length: number) {
     !pairStars(after.split("\n", 1)[0].replace(codeAndLinks, "x"), length, " ").unpaired
   );
 }
-/** `text` with the * and _ of code, links and URLs hidden, so emphasis never opens or closes inside one. */
+/**
+ * `text` with the * and _ of code, links and URLs hidden, so emphasis never opens
+ * or closes inside one, and a URL's parentheses hidden, so it can end on one.
+ */
 function maskAtoms(text: string) {
   const hide = (atom: string) => atom.replace(/\*/g, "\u0001").replace(/_/g, "\u0002");
   const pattern = new RegExp(atoms);
@@ -271,20 +281,23 @@ function maskAtoms(text: string) {
   let from = 0;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(text))) {
+    let atom = match[6] ? trimUrl(match[6]) : match[0];
+    // A scheme followed by punctuation only is not a URL.
+    if (match[6] && /^https?:\/\/$/.test(atom)) continue;
     const gap = text.slice(from, match.index);
     masked += gap;
     outline += gap;
-    let atom = match[0];
     if (match[6]) {
       // Stars end a bare URL only when they close emphasis opened before it.
       for (const stars of atom.matchAll(/\*+/g)) {
         const after = text.slice(match.index + stars.index + stars[0].length);
         if (urlGoesOn.test(after) || !starsClose(outline, after, stars[0].length)) continue;
-        atom = atom.slice(0, stars.index).replace(/[.,;:!?)\]'"_]+$/, "");
+        // Stars before the cut did not close anything, so they stay.
+        atom = trimUrl(atom.slice(0, stars.index), /[.,;:!?)\]'"_]/);
         break;
       }
     }
-    masked += hide(atom);
+    masked += match[6] ? hide(atom).replace(/\(/g, "\u0004").replace(/\)/g, "\u0005") : hide(atom);
     outline += match[6] ? "\u0003" : "`";
     from = match.index + atom.length;
     pattern.lastIndex = from;

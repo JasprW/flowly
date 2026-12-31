@@ -191,6 +191,24 @@ test("control characters in the text are not read as masked stars", () => {
   ]);
 });
 
+test("a bare URL keeps the ) that closes its own (", () => {
+  const urls = (text: string) => parseSessionInline(text).flatMap((part) => (part.url ? [part.url] : []));
+  const wiki = "https://en.wikipedia.org/wiki/Foo_(bar)";
+  for (const [before, after] of [["", ""], ["(see ", ")"], ["", ")"], ["见 ", "。"], ["**", "**"], ["**", "**的说明"], ["*see ", "* now"], ["**see ", " now**"], ["<", ">"], ["[x](", ")"]]) {
+    const text = before + wiki + after;
+    expect([text, urls(text)]).toEqual([text, [wiki]]);
+  }
+  const nested = "https://en.wikipedia.org/wiki/Foo_(bar_(baz))";
+  for (const url of [nested, "https://a.io/x_(a_(b_(c)))", "https://a.io/((x))", "https://a.io/(a_(b))/c"])
+    for (const [before, after] of [["", ""], ["(see ", ")"], ["((", "))."], ["（见 ", "）"], ["**(", ")**的说明"], ["*see ", "* now"]])
+      expect([before + url + after, urls(before + url + after)]).toEqual([before + url + after, [url]]);
+  expect(joined(`(see ${nested}).`)).toBe(`(see ${nested}).`);
+  for (const url of ["https://zh.wikipedia.org/wiki/苹果_(公司)", "https://a.io/(a)/b", "https://a.io/f()", "https://a.io/a_(b)_c"])
+    expect(urls(`(${url}).`)).toEqual([url]);
+  expect(urls("(see https://a.io) and https://a.io/x).")).toEqual(["https://a.io", "https://a.io/x"]);
+  expect(joined(`(see ${wiki}), ok`)).toBe(`(see ${wiki}), ok`);
+});
+
 test("link labels render their own marks and keep one level of brackets", () => {
   expect(parseSessionInline("[fix `x` **now**](https://a.io)")).toEqual([
     { kind: "link", text: "fix ", url: "https://a.io" },

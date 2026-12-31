@@ -36,6 +36,8 @@ The card and its workspace were deleted afterwards; neither is on the board or i
 | `*see https://example.com/wiki/foo*中文 now*` | opened the whole URL (request answered locally) PASS |
 | `**https://example.com/guide**的说明，另见 https://example.com/src/**/index` | both URLs opened whole, without the `**` around the first PASS |
 | `**https://example.com/docs**的说明，另见 https://example.com/中文?q=a**b&x=**index` | both URLs opened whole PASS |
+| `(see https://example.com/wiki/Foo_(bar))` | opened the URL with its `(bar)` and without the outer `)` (tree `19c4929` plus the uncommitted parentheses change) PASS |
+| `(see https://example.com/wiki/Foo_(bar_(baz)))` | opened the URL with both pairs, without the outer `)` PASS |
 
 The card, its workspace and the session were deleted afterwards.
 
