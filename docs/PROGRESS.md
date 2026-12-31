@@ -6,6 +6,21 @@
 
 # Implementation progress
 
+## Auto review rejections: wake-up turns, review strictness, guideline suggestions (card "auto review结果流程分析") — 2026-12-31
+
+- Analysis: `docs/verification/auto-review-rejections-2026-12-31/REPORT.md` (local, not committed: it draws on other projects' data). Contracts: AUTO-REVIEW-SPEC §3.7, GUARDRAILS-SPEC §0.5, §4, §6, §7.3.
+- Bug: a turn woken by a background task has no user message, so the last rework message was read as the person's. The rework round went back to 1 and rework messages were learned as corrections (189 of 774 clues on this machine). Turns are now read by `turnId`, machine messages are told apart, and plugin start removes the polluted clues and card items after a backup.
+- Stricter review: all decisive findings in one round; rare races and hostile input are `minor`; work needing authorization or a live/device check is `needs_user`; staged requests judge the current stage; a new review at round 1 keeps the previous result unless the card changed or it is a Rerun.
+- Guidelines: the weekly run may suggest one, checked only after the person adds it; the "never caught anything" archive rule is removed; answers and open-ended requests are not corrections.
+- Found on the way: `workflow.guardrails` was never assigned in `index.server.ts`, so the weekly guardrail upkeep (command re-detection, retirement, catch-up, material, merges) had run only in tests. It is wired now.
+- Changed assertions: the two that expected a never-caught guideline to be archived (`shared/guardrails.test.ts`, `server/workflow-insights.test.ts`), the weekly prompt line "You never add guidelines or commands." and the rework prompt line in `server/review-session.test.ts`.
+- Telemetry: no new heartbeat field; confirmed suggestions count in `c_guardrails`. Onboarding: tip `guideline-suggestion`, tour line, README.
+- PR #153 review (10 findings, all fixed): a design delivery's pass no longer carries into the implementation delivery; words said while a review ran count as new; a partly read conversation is treated as unread; an edited guideline or card item is judged again (`items[].def`); adding a suggestion whose guideline exists widens it; a late major is no longer cut; secret-like titles are not stored as suggestions; the Add guideline button follows the Guardrails switch; the drawer marks the other findings; localized names in the new tip and tour strings.
+- PR #153 second review (2 findings, fixed): what was said since the previous review is read back past the 200-entry tail; a blocker that needs the user ranks above a major one. Third: a title or description edited during rework now starts a full review. Fourth: a minor check is left out only when none of its findings is in a changed file.
+- Known, not fixed: results written before `items[].def` carry once even if their guideline was edited in between (first review after upgrade only).
+- Checks: `npm run typecheck` exit 0; `npm test` exit 0, 1792 passed, 6 skipped (185 files passed, 1 skipped). An independent session checked f814711, 19b1e92 and c32b18a; its finding on the first (a pinned note could be merged away) is fixed in 19b1e92.
+- UNRUN: replaying the report's misjudged cases with a real reviewer (the original diffs are gone); the installed plugin, desktop, compact and phone UI.
+
 ## Links shown as raw Markdown in the sidebar session (card "链接渲染优化") — 2026-12-31
 
 - Cause: the inline parser did not look inside bold, italic or link labels, so ``**[`repo!1`](url)**`` showed as source text. It also let a bare URL run on through Chinese punctuation.

@@ -29,6 +29,8 @@ import {
   continuesRound,
   conversationForReview,
   userWords,
+  findingsOf,
+  isFresh,
   type ConversationEntry,
   conversationLimits,
   defaultCheckTimeoutSec,
@@ -60,7 +62,7 @@ import {
   reviewSkippedAction,
   shouldDemote,
 } from "../shared/auto-review";
-import { sizeOf, type CardItem, type GuardrailEntry } from "../shared/guardrails";
+import { hasSecret, sizeOf, type CardItem, type GuardrailEntry } from "../shared/guardrails";
 import type { BoardStore } from "./store";
 import { isSummarizer } from "../shared/summary";
 import { workspaceAgents } from "./workspace-agents";
@@ -139,6 +141,8 @@ export type LlmVerdict = {
   file?: string;
   line?: number;
   quote?: string;
+  /** Further problems of the same check in this round (§3.6). */
+  also?: LlmVerdict[];
 };
 /** `signal` aborts when a person moves the card during the review (§3.2): stop waiting and remove the session. */
 export type LlmReview = (input: LlmReviewInput, paseo: PaseoApi, signal?: AbortSignal) => Promise<{ model: string; verdicts: LlmVerdict[] }>;
@@ -374,13 +378,29 @@ export async function linkedShape(repos: readonly LinkedRepo[], baseRef?: string
   return { shape: { files: paths.size, lines, size: sizeOf(lines) }, paths };
 }
 
+/** What a review was asked about: a changed title or description starts the next one over (§3.6). */
+const briefDigest = (task: Pick<Task, "title" | "description">) => createHash("sha1").update(`${task.title}\n${task.description}`).digest("hex").slice(0, 12);
+/** A rework round keeps the previous result unless the card asks for something else; a result without the digest counts as the same (§3.7). */
+const sameBrief = (previous: Pick<NonNullable<Task["review"]>, "fingerprint">, brief: string) => !previous.fingerprint.brief || previous.fingerprint.brief === brief;
+/** A plan's result says nothing about its implementation: design deliveries and the rest do not carry over (§3.7). */
+const sameStage = (previous: string, now: string) => (previous === "design") === (now === "design");
+/** What a check asked, to tell an edited guideline from the one that was judged (§3.7). */
+const checkDigest = (text: string) => createHash("sha1").update(text).digest("hex").slice(0, 12);
+/**
+ * After a person stepped in, the round is 1 again but the previous result still stands (§3.6), when it judged
+ * everything and the card asks for the same thing.
+ */
+export function carries(previous: Pick<NonNullable<Task["review"]>, "state" | "finishedAt" | "fingerprint" | "items">, brief: string): boolean {
+  return ["passed", "rework", "failed", "needs_user"].includes(previous.state) && !!previous.finishedAt && previous.fingerprint.brief === brief
+    && previous.items.every((i) => i.kind === "command" || !["queued", "running", "skipped", "unavailable"].includes(i.state));
+}
 /**
  * Round ≥ 2 (§3.6): a check the reviewer may leave out, its previous result staying: one that passed before, or was
- * only minor in a file this round did not change; never one under dispute (§6.3 step 2, E1).
+ * only minor with none of its findings in a file this round changed; never one under dispute (§6.3 step 2, E1).
  */
-export function mayOmit(prior: Pick<ReviewItem, "state" | "severity" | "file"> | undefined, disputed: boolean, changedNow: ReadonlySet<string>): boolean {
+export function mayOmit(prior: Pick<ReviewItem, "state" | "severity" | "file" | "also"> | undefined, disputed: boolean, changedNow: ReadonlySet<string>): boolean {
   if (!prior || disputed) return false;
-  return itemPassed(prior) || (minorResult(prior) && !(prior.file && changedNow.has(prior.file)));
+  return itemPassed(prior) || (minorResult(prior) && ![prior, ...(prior.also ?? [])].some((f) => !!f.file && changedNow.has(f.file)));
 }
 /** A minor fail or needs_user: shown, but it never decided the review (§3.6). */
 const minorResult = (i: Pick<ReviewItem, "state" | "severity">) => (i.state === "failed" || i.state === "needs_user") && isMinor(i);
@@ -460,14 +480,18 @@ export function repoPath(directory: string, file: string): string | null {
 
 /**
  * What the user said in the card's sessions (§4.2): their messages and their answers in a question tool (as
- * "question → answer", E2), from the projected tail of each session in its workspace, Flowly's own temporary sessions
- * left out. null when Paseo could not list them; one unreadable session is skipped.
+ * "question → answer", E2), from the projected tail of each session in its workspace (further back when the tail does not
+ * reach `since`), Flowly's own temporary sessions left out. null when Paseo could not list them; one unreadable session
+ * is skipped.
  */
 export async function readConversation(
   task: Pick<Task, "workspaceId">,
   paseo: PaseoApi,
   questions: (agentId: string) => SessionQuestions = () => ({ answered: [], known: () => false }),
   claude?: (agentId: string, callId: string) => ReturnType<ExactAnswers>,
+  since?: string,
+  /** A session's messages could not be read: the result is not the whole conversation. */
+  onUnread?: () => void,
 ): Promise<ConversationEntry[] | null> {
   let ids: string[];
   try {
@@ -479,7 +503,15 @@ export async function readConversation(
   const messages: { at: string; text: string; ask?: string; unsure?: true }[] = [];
   for (const id of ids) {
     const handle = paseo.agents.ref(id);
-    const res = await handle.timeline.refetch({ direction: "tail", limit: conversationLimits.perSession, projection: "projected" }).catch(() => null);
+    let res = await handle.timeline.refetch({ direction: "tail", limit: conversationLimits.perSession, projection: "projected" }).catch(() => null);
+    if (!res) onUnread?.();
+    // A long turn can push what was said since the previous review out of the tail: read back until it is covered.
+    const covers = (page: unknown[]) => (page as TimelineEntry[]).some((e) => !!e.timestamp && e.timestamp <= since!);
+    if (since && res && res.hasOlder !== false && !covers(res.entries || [])) {
+      const back = await olderEntries(handle, res as TimelinePage, covers);
+      if (!back) onUnread?.();
+      else res = { ...res, entries: [...back.entries, ...(res.entries || [])], hasOlder: back.hasOlder, startCursor: back.startCursor, retirements: [...back.retirements, ...((res as TimelinePage).retirements ?? [])] } as typeof res;
+    }
     const entries = ((res?.entries || []) as TimelineEntry[]).filter((e) => e.item);
     const asked = questions(id);
     // Pairing a Codex answers message needs every question call of the session; read back to its start only then.
@@ -501,7 +533,7 @@ export async function readConversation(
       for (const qa of questionAnswers([item], (callId) => claude?.(id, callId))) messages.push({ at, text: qa.text, ask: qa.ask, unsure: qa.unsure });
     }
   }
-  return conversationForReview(messages);
+  return conversationForReview(messages, since);
 }
 
 
@@ -541,8 +573,15 @@ function rewoundSince(entry: TimelineEntry, retirements: readonly TimelineRetire
   return retirements.some((r) => entry.seqStart === undefined || r.seq > entry.seqStart);
 }
 
-/** The session's entries and rewinds before `first`, back to its start; null when the start is out of reach or the timeline changed. */
-async function olderEntries(handle: { timeline: { refetch: (options: never) => Promise<unknown> } }, first: TimelinePage): Promise<{ entries: TimelineEntry[]; retirements: TimelineRetirement[] } | null> {
+/**
+ * The session's entries and rewinds before `first`, back to its start or to the first page `enough` accepts; null when
+ * that is out of reach or the timeline changed.
+ */
+async function olderEntries(
+  handle: { timeline: { refetch: (options: never) => Promise<unknown> } },
+  first: TimelinePage,
+  enough: (page: unknown[]) => boolean = () => false,
+): Promise<{ entries: TimelineEntry[]; retirements: TimelineRetirement[]; hasOlder: boolean; startCursor: TimelinePage["startCursor"] } | null> {
   let out: TimelineEntry[] = [];
   const retirements: TimelineRetirement[] = [];
   let last = first;
@@ -558,8 +597,9 @@ async function olderEntries(handle: { timeline: { refetch: (options: never) => P
     out = [...(next.entries as TimelineEntry[]).filter((e) => e.item), ...out];
     retirements.push(...(next.retirements ?? []));
     last = next;
+    if (enough(next.entries)) break;
   }
-  return { entries: out, retirements };
+  return { entries: out, retirements, hasOlder: last.hasOlder, startCursor: last.startCursor };
 }
 
 /**
@@ -766,7 +806,8 @@ export type AutoReviewDeps = {
   /** The project's guardrails; absent: only the built-in check runs. */
   guardrails?: ReviewGuardrails;
   /** The user's messages in the card's sessions (§4.2), for the built-in check; null when unreadable. */
-  conversation?: (task: Task, paseo: PaseoApi) => Promise<ConversationEntry[] | null>;
+  /** `since`: the previous review's start; what was said after it is marked as new (§3.6). */
+  conversation?: (task: Task, paseo: PaseoApi, since?: string, onUnread?: () => void) => Promise<ConversationEntry[] | null>;
   /** The diff the review session reads; `reviewDiff` by default. */
   diff?: (directory: string, since?: string, baseRef?: string) => Promise<string>;
   /** The delivery's shape; `reviewShape` by default. */
@@ -1146,6 +1187,7 @@ export class AutoReviewService {
           ...(repoShas && Object.keys(repoShas).length ? { repos: repoShas } : {}),
           dirty: !!head?.dirty,
           ...(content ? { content } : {}),
+          brief: briefDigest(t),
         },
         shared,
         ...(delivery.worktree ? { worktree: delivery.worktree } : {}),
@@ -1248,7 +1290,7 @@ export class AutoReviewService {
           ...(run.timedOut ? { reason: `Timed out after ${timeout / 1000} s.` } : {}),
         });
       }
-      await this.judge(delivery, startedAt, baseRef === task.baseRef ? task : { ...task, baseRef }, started.round > 1 && !manual && started.previous?.worktree === delivery.worktree ? started.previous : undefined, guard, where, linked, measured?.paths ?? new Set(), paseo, signal, previousFiles);
+      await this.judge(delivery, startedAt, baseRef === task.baseRef ? task : { ...task, baseRef }, !manual && started.previous && started.previous.worktree === delivery.worktree && sameStage(started.previous.trigger.from, delivery.from) && (started.round > 1 ? sameBrief(started.previous, briefDigest(task)) : carries(started.previous, briefDigest(task))) ? started.previous : undefined, guard, where, linked, measured?.paths ?? new Set(), paseo, signal, previousFiles);
       if (signal.aborted) return;
     }
     const after = await measure();
@@ -1342,10 +1384,13 @@ export class AutoReviewService {
     await this.updateItems(delivery.taskId, startedAt, ids, { state: "running" });
     const board = await this.store.read();
     const deliveryEvent = board.events.find((e) => e.id === delivery.eventId);
-    const before = new Map((previous?.items || []).map((i) => [i.id, i]));
     const incremental = !!previous?.fingerprint.sha;
     const text = (i: ReviewItem) =>
       i.kind === "goal" ? goalPrompt : i.kind === "guideline" ? [guard?.guidelines.find((g) => g.id === i.id)?.text ?? i.name, guard?.guidelines.find((g) => g.id === i.id)?.body].filter(Boolean).join("\n") : i.name;
+    // The built-in check's words are Flowly's own, so only guidelines and card items can be edited under a result.
+    const defs = new Map(judged.filter((i) => i.kind !== "goal").map((i) => [i.id, checkDigest(text(i))]));
+    const before = new Map((previous?.items || []).filter((i) => !i.def || !defs.has(i.id) || i.def === defs.get(i.id)).map((i) => [i.id, i]));
+    let partlyRead = false;
     const input: LlmReviewInput = {
       task: {
         id: task.id,
@@ -1368,7 +1413,7 @@ export class AutoReviewService {
           ...(dispute ? { dispute: { reason: dispute.reason, round: dispute.round, ...(dispute.finding ? { finding: dispute.finding } : {}) } } : {}),
         };
       }),
-      ...(ids.includes(GOAL_ID) ? { conversation: this.deps.conversation ? await this.deps.conversation(task, paseo).catch(() => null) : null } : {}),
+      ...(ids.includes(GOAL_ID) ? { conversation: this.deps.conversation ? await this.deps.conversation(task, paseo, previous?.startedAt, () => (partlyRead = true)).catch(() => null) : null } : {}),
       ...(where.worktree ? {} : { shared: true }),
       acceptance: board.workpads.find((w) => w.taskId === task.id)?.acceptance ?? [],
       deliveryNote: deliveryEvent?.note ?? "",
@@ -1389,6 +1434,11 @@ export class AutoReviewService {
     };
     const running = await deliveringBackgroundWork(paseo, delivery.agentId);
     if (running) input.backgroundWork = running;
+    // What the user asked after the previous review (§3.6): the built-in check judges it in full. A conversation that
+    // cannot be read after a person stepped in may hold such a request.
+    const freshWords = (input.conversation ?? []).filter(isFresh).map(userWords);
+    const unread = !!previous && now.round === 1 && (input.conversation === null || partlyRead);
+    const askedSince = freshWords.length > 0 || unread;
     // Rework round (§3.6): what this round changed, for the reviewer and the regression backstop.
     const changedNow = new Set<string>();
     if (incremental) {
@@ -1414,7 +1464,7 @@ export class AutoReviewService {
       }
       // Tell the reviewer, check by check, whether it may leave one out (same rule as a missing verdict below); a check with no
       // previous result (a guideline that came into scope since) is required.
-      input.checks = input.checks.map((c) => ({ ...c, verdict: mayOmit(before.get(c.id), !!c.dispute, changedNow) ? ("optional" as const) : ("required" as const) }));
+      input.checks = input.checks.map((c) => ({ ...c, verdict: !(c.id === GOAL_ID && askedSince) && mayOmit(before.get(c.id), !!c.dispute, changedNow) ? ("optional" as const) : ("required" as const) }));
     }
     const started = this.clock();
     let result: Awaited<ReturnType<LlmReview>>;
@@ -1432,10 +1482,11 @@ export class AutoReviewService {
     const exists = this.deps.exists ?? fileExists;
     const verdicts = new Map<string, LlmVerdict & { file?: string }>();
     const existing = new Set<string>();
+    const withPath = (v: LlmVerdict): LlmVerdict & { file?: string } => ({ ...v, file: v.file ? repoPath(where.directory, v.file) ?? undefined : undefined });
     for (const v of result.verdicts) {
-      const file = v.file ? repoPath(where.directory, v.file) ?? undefined : undefined;
-      verdicts.set(v.id, { ...v, ...(file ? { file } : { file: undefined }) });
-      if (v.verdict === "fail" && file && !diffFiles.has(file) && (await exists(resolve(where.directory, file)))) existing.add(file);
+      verdicts.set(v.id, withPath(v));
+      for (const f of [v, ...(v.also ?? [])].map(withPath))
+        if (f.verdict === "fail" && f.file && !diffFiles.has(f.file) && (await exists(resolve(where.directory, f.file)))) existing.add(f.file);
     }
     await this.store.transaction((b) => {
       const t = b.tasks.find((x) => x.id === delivery.taskId);
@@ -1446,24 +1497,29 @@ export class AutoReviewService {
         items: t.review.items.map((r) => {
           if (!ids.includes(r.id)) return r;
           const v = verdicts.get(r.id);
+          if (!v && defs.has(r.id)) r = { ...r, def: defs.get(r.id) };
+          const prior = incremental ? before.get(r.id) : undefined;
+          // The user asked for something after the previous review: the built-in check cannot keep its old result.
+          const asked = r.id === GOAL_ID && askedSince;
           if (!v) {
             // Round ≥ 2 re-checks only what failed; a check that passed before and was not judged again keeps its pass, and
             // one that was only minor keeps that minor result (§3.6), unless it is still disputed: a disputed check always
             // needs a verdict of its own (§6.3 step 2, E1).
-            const prior = incremental ? before.get(r.id) : undefined;
-            if (mayOmit(prior, !!r.disputeReason, changedNow) && prior && itemPassed(prior)) return { ...r, state: prior.state, ms, ...(prior.detail ? { detail: prior.detail } : {}), reason: "Passed in the previous round; not judged again." };
+            const kept = !asked && mayOmit(prior, !!r.disputeReason, changedNow) ? prior : undefined;
+            if (kept && itemPassed(kept)) return { ...r, state: kept.state, ms, ...(kept.detail ? { detail: kept.detail } : {}), reason: "Passed in the previous round; not judged again." };
             // Only when this round did not change the file it cited: an affected check needs its own verdict.
-            if (mayOmit(prior, !!r.disputeReason, changedNow) && prior) {
-              const { reason: _old, severity: _oldSeverity, file: _oldFile, line: _oldLine, quote: _oldQuote, detail: _oldDetail, ...base } = r;
+            if (kept) {
+              const { reason: _old, severity: _oldSeverity, file: _oldFile, line: _oldLine, quote: _oldQuote, detail: _oldDetail, also: _oldAlso, ...base } = r;
               return {
                 ...base,
-                state: prior.state,
+                state: kept.state,
                 severity: "minor" as const,
                 ms,
-                ...(prior.detail ? { detail: prior.detail } : {}),
-                ...(prior.file ? { file: prior.file } : {}),
-                ...(prior.line ? { line: prior.line } : {}),
-                ...(prior.quote ? { quote: prior.quote } : {}),
+                ...(kept.detail ? { detail: kept.detail } : {}),
+                ...(kept.file ? { file: kept.file } : {}),
+                ...(kept.line ? { line: kept.line } : {}),
+                ...(kept.quote ? { quote: kept.quote } : {}),
+                ...(kept.also ? { also: kept.also } : {}),
                 reason: "Minor in the previous round; not judged again.",
               };
             }
@@ -1471,60 +1527,84 @@ export class AutoReviewService {
           }
           // An answer in a question tool counts by the user's answer only; the agent's question is context (§4.2, E2).
           const quoteSources = [task.title, task.description, ...(input.conversation ?? []).map(userWords), guard?.words.get(r.id)];
-          const evidence = v.verdict !== "fail" || hasEvidence(v, diffFiles, existing, quoteSources);
-          // needs_user needs no evidence, but must say what the person has to do (§3.6).
-          const asks = v.verdict === "needs_user" && !!v.detail.trim();
-          const state: ReviewItem["state"] =
-            v.verdict === "pass" ? "passed" : v.verdict === "fail" && evidence ? "failed" : asks ? "needs_user" : "na";
-          const reason = v.verdict === "fail" && !evidence ? "no evidence" : v.verdict === "needs_user" && !asks ? "no detail" : undefined;
-          let severity = state === "failed" || state === "needs_user" ? v.severity : undefined;
+          const earlier = prior ? findingsOf(prior).filter((p) => p.state === "failed" && !isMinor(p)) : [];
+          /** One problem the reviewer named, with what the daemon makes of it (§3.6). */
+          const assess = (f: LlmVerdict & { file?: string }) => {
+            const evidence = f.verdict !== "fail" || hasEvidence(f, diffFiles, existing, quoteSources);
+            // needs_user needs no evidence, but must say what the person has to do (§3.6).
+            const asks = f.verdict === "needs_user" && !!f.detail.trim();
+            const state: ReviewItem["state"] =
+              f.verdict === "pass" ? "passed" : f.verdict === "fail" && evidence ? "failed" : asks ? "needs_user" : "na";
+            let why = f.verdict === "fail" && !evidence ? "no evidence" : f.verdict === "needs_user" && !asks ? "no detail" : undefined;
+            let severity = state === "failed" || state === "needs_user" ? f.severity : undefined;
+            // What the user asked since the previous review is new work, not an old finding raised again.
+            const newAsk = asked && (unread || hasEvidence({ quote: f.quote }, new Set(), new Set(), freshWords));
+            // A rework round re-checks what failed and looks for regressions (§3.6): a fail of what passed before, or of
+            // what was only a minor finding (it did not decide either), must cite a file this round changed.
+            const settled = !!prior && (itemPassed(prior) || minorResult(prior));
+            if (!newAsk && state === "failed" && severity !== "minor" && settled && !(f.file && changedNow.has(f.file))) {
+              severity = "minor";
+              why = notThisRoundReason;
+            }
+            // A check that failed before and now fails for something new, in a file this round did not change, is not this
+            // round's either, in an earlier fail's file too (§3.6, user decision 2026-11-27). When an earlier fail cited no
+            // file, or for the same finding, it keeps its severity: an unfixed problem must not pass by being reworded.
+            const finding = demotionFinding({ detail: f.detail, file: f.file, line: f.line });
+            if (
+              !newAsk &&
+              state === "failed" &&
+              severity !== "minor" &&
+              prior?.state === "failed" &&
+              earlier.length > 0 &&
+              f.file &&
+              !changedNow.has(f.file) &&
+              earlier.every((p) => !!p.file && !nearPlace(p, f) && !sameFinding(demotionFinding(p), finding))
+            ) {
+              severity = "minor";
+              why = notThisRoundReason;
+            }
+            return { v: f, state, severity, why };
+          };
+          // The weightiest problem speaks for the check; the others are listed with it.
+          const rank = (x: ReturnType<typeof assess>) => {
+            if (x.state === "passed") return 6;
+            if (x.state === "na") return 7;
+            if (x.severity === "minor") return x.state === "needs_user" ? 5 : 4;
+            return (x.state === "needs_user" ? 2 : 0) + (x.severity === "blocker" ? 0 : 1);
+          };
+          const [head, ...rest] = [v, ...(v.also ?? []).map(withPath)].map(assess).sort((x, y) => rank(x) - rank(y));
+          const also = rest
+            .flatMap(({ v: f, state, severity }) =>
+              state === "failed" || state === "needs_user"
+                ? [{ state, ...(severity ? { severity } : {}), detail: f.detail.slice(0, autoReviewLimits.detail), ...(f.file ? { file: f.file.slice(0, 300) } : {}), ...(f.line ? { line: f.line } : {}) }]
+                : [],
+            )
+            .slice(0, autoReviewLimits.findings - 1);
+          let { why } = head!;
+          const { state, severity } = head!;
+          const found = head!.v;
           let gating = r.gating;
-          let why = reason;
-          const prior = incremental ? before.get(r.id) : undefined;
-          // A rework round re-checks what failed and looks for regressions (§3.6): a fail of what passed before, or of what
-          // was only a minor finding (it did not decide either), must cite a file this round changed.
-          const settled = !!prior && (itemPassed(prior) || minorResult(prior));
-          if (state === "failed" && severity !== "minor" && settled && !(v.file && changedNow.has(v.file))) {
-            severity = "minor";
-            why = notThisRoundReason;
-          }
-          // A check that failed before and now fails for something new, in a file this round did not change, is not this
-          // round's either, in the earlier fail's file too (§3.6, user decision 2026-11-27). Without an earlier file, or
-          // for the same finding, it keeps its severity: an unfixed problem must not pass by being worded differently.
-          const finding = demotionFinding({ detail: v.detail, file: v.file, line: v.line });
-          if (
-            state === "failed" &&
-            severity !== "minor" &&
-            prior?.state === "failed" &&
-            !isMinor(prior) &&
-            prior.file &&
-            v.file &&
-            !changedNow.has(v.file) &&
-            !nearPlace(prior, v) &&
-            !sameFinding(demotionFinding(prior), finding)
-          ) {
-            severity = "minor";
-            why = notThisRoundReason;
-          }
           // A card item failing a third time in a row, each time for something else, stops deciding the review (§3.6).
           const card = r.kind === "item" ? cardItems.get(r.id) : undefined;
-          if (card && gating && state === "failed" && severity !== "minor" && shouldDemote(card.fails || [], demotionFinding({ detail: v.detail, file: v.file, line: v.line }))) {
+          if (card && gating && state === "failed" && severity !== "minor" && shouldDemote(card.fails || [], demotionFinding({ detail: found.detail, file: found.file, line: found.line }))) {
             gating = false;
             why = demotedReason;
           }
-          const { reason: _old, severity: _oldSeverity, ...base } = r;
+          const { reason: _old, severity: _oldSeverity, also: _oldAlso, ...base } = r;
           return {
             ...base,
+            ...(defs.has(r.id) ? { def: defs.get(r.id) } : {}),
             ...(r.reason === demotedReason ? { reason: r.reason } : {}),
             gating,
             state,
             ...(severity ? { severity } : {}),
             ms,
-            detail: v.detail.slice(0, autoReviewLimits.detail),
-            ...(v.file ? { file: v.file.slice(0, 300) } : {}),
-            ...(v.line ? { line: v.line } : {}),
-            ...(v.quote ? { quote: clip(v.quote, 300) } : {}),
+            detail: found.detail.slice(0, autoReviewLimits.detail),
+            ...(found.file ? { file: found.file.slice(0, 300) } : {}),
+            ...(found.line ? { line: found.line } : {}),
+            ...(found.quote ? { quote: clip(found.quote, 300) } : {}),
             ...(why ? { reason: why } : {}),
+            ...(also.length ? { also } : {}),
           };
         }),
       };
@@ -1597,7 +1677,11 @@ export class AutoReviewService {
         action: reviewFinishedAction,
         agentId: r.trigger.agentId,
         note,
-        results: r.items.map((x) => ({ id: x.id, state: x.state, kind: x.kind, ...(x.gating ? {} : { gating: false as const }), ...((x.state === "failed" || x.state === "needs_user") && isMinor(x) ? { severity: "minor" as const } : {}) })),
+        results: r.items.map((x) => {
+          // What the built-in check sent the card back for, so the weekly run can see it recur (GUARDRAILS-SPEC §7.3).
+          const findings = x.kind === "goal" && x.state === "failed" ? findingsOf(x).filter((f) => f.state === "failed" && !isMinor(f)).map(demotionFinding).filter((f) => !hasSecret(f)) : [];
+          return { id: x.id, state: x.state, kind: x.kind, ...(x.gating ? {} : { gating: false as const }), ...((x.state === "failed" || x.state === "needs_user") && isMinor(x) ? { severity: "minor" as const } : {}), ...(findings.length ? { findings } : {}) };
+        }),
       });
     const verdict = reviewVerdict(r.items);
     const done = (review: NonNullable<Task["review"]>, rework = false) => ({ value: { task: { ...t, review }, review, rework }, changed: true as const });

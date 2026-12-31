@@ -191,6 +191,8 @@ export class WorkflowInsightsService {
     catchUp(projectId: string, clues: readonly { taskId: string; text: string; at: string }[], corrections: readonly Correction[]): Promise<void>;
     material(projectId: string, flow: Awaited<ReturnType<FlowLog["read"]>>): Promise<string>;
     merge(projectId: string, merges: readonly RawMerge[]): Promise<unknown>;
+    guidelineTexts(projectId: string): Promise<string[]>;
+    addGuideline(input: { projectId: string; text: string; taskIds: readonly string[] }): Promise<unknown>;
   } | null = null;
 
   /** Card summaries and project memory for the skill material (INSIGHTS-REDESIGN-SPEC §3.2); set by the daemon. */
@@ -472,6 +474,7 @@ export class WorkflowInsightsService {
       findings: RawFinding[];
       cardIds: readonly string[];
       skills?: { names: readonly string[]; installed: ReadonlyMap<string, string> };
+      guidelines?: { cards: readonly string[]; texts: readonly string[] };
       redact?: { repo: string; home: string };
     },
   ) {
@@ -483,6 +486,7 @@ export class WorkflowInsightsService {
             existing: state.findings.filter((f) => f.projectId === run.projectId),
             now: Date.parse(run.at),
             skills: result.skills,
+            guidelines: result.guidelines,
             redact: result.redact,
           })
         : [];
@@ -587,7 +591,12 @@ export class WorkflowInsightsService {
         return { usage, parsed };
       });
       if (!parsed) throw new Error("The workflow insights model returned no JSON.");
-      await this.record({ ...base, model, status: "ok", usage }, { findings: parsed.findings, cardIds, skills: skills.check, redact: { repo: project.primaryPath, home: this.home } });
+      // Guideline suggestions cite cards the built-in check sent back in the last 30 days (GUARDRAILS-SPEC §7.3).
+      const sentBack = guardrails
+        ? entries.filter((e) => e.action === "review_finished" && now - Date.parse(e.at) <= 30 * DAY_MS && e.results?.some((r) => r.findings?.length)).map((e) => e.taskId)
+        : [];
+      const guidelines = guardrails ? { cards: [...new Set(sentBack)], texts: await this.guardrails!.guidelineTexts(project.id) } : undefined;
+      await this.record({ ...base, model, status: "ok", usage }, { findings: parsed.findings, cardIds: [...new Set([...cardIds, ...sentBack])], skills: skills.check, guidelines, redact: { repo: project.primaryPath, home: this.home } });
       // Merges of two guidelines or two notes (§7.3); the run never creates a guideline or a command.
       if (guardrails && parsed.merges.length) await this.guardrails!.merge(project.id, parsed.merges).catch(log("merge"));
     } catch (e) {
@@ -753,6 +762,22 @@ export class WorkflowInsightsService {
       draft.updatedAt = at;
       state.installed = [...state.installed.filter((i) => !(i.projectId === project.id && i.name === skill.name)), { projectId: project.id, name: skill.name, findingId: draft.id, at }];
       return { value: { ...result, revision: state.revision + 1 }, changed: true };
+    });
+  }
+
+  /** The person confirms a guideline suggestion (GUARDRAILS-SPEC §7.3): it starts being checked. */
+  async addGuideline(input: { projectId: string; findingId: string; expectedRevision: number }): Promise<{ revision: number }> {
+    const guardrails = this.guardrails;
+    if (!guardrails) throw new Error("Guardrails are not available.");
+    // Checked inside the serialized write, so two clicks cannot add it twice.
+    return this.state.update(async (state) => {
+      if (state.revision !== input.expectedRevision) throw new Error("REVISION_CONFLICT: the suggestions changed; reload and try again.");
+      const f = state.findings.find((x) => x.id === input.findingId && x.projectId === input.projectId);
+      if (!f || f.status !== "open" || f.target !== "guideline") throw new Error("This suggestion is no longer open.");
+      await guardrails.addGuideline({ projectId: input.projectId, text: f.title, taskIds: f.cards });
+      f.status = "accepted";
+      f.updatedAt = new Date(this.now()).toISOString();
+      return { value: { revision: state.revision + 1 }, changed: true };
     });
   }
 

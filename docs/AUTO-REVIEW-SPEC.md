@@ -1,8 +1,10 @@
 # 交付自动验收（AUTO-REVIEW-SPEC）
 
 > 2026-10-28：本文部分内容被 [GUARDRAILS-SPEC](GUARDRAILS-SPEC.md) 取代（§12）。被取代：§1.1 用户路径、§4.1 L1、§4.2 的规则种类与 `types`、§6 全部配置、§7 Insights、§8.1 的 rules / guidance / reviewDraft、§8.4、§8.5 的多数 RPC、§9.2 的“Auto review 在 Workpad 之前、Workpad 默认收起”（评审现在是 Workpad 里的 Review 组，Workpad 默认展开）、§9.3、§9.6 的 What's new、§12 P3 的 2、4、5、D7、D8、D10、D11、D13–D16；仍有效：§2、§3、§4.3、§4.4 的 session 跑法、§4.5、§5、§8.2 骨架、§8.3、§9.1、§9.2 的 Rerun、§9.4、D1–D6、D9、D12、D17。
+>
+> 2026-12-31：回合归属与评审尺度的补充见 §3.7。
 
-状态：P1、P2、P3 已实现，未提交（§12）；§3.5（失败之后的重试与 Attention）已实现。决定见 §11。卡片 `4286f00a`（Auto Review）。
+状态：已实现（部分内容后来被 GUARDRAILS-SPEC 取代，见上）；§3.5（失败之后的重试与 Attention）已实现。决定见 §11。卡片 `4286f00a`（Auto Review）。
 
 ## 1. 目标与用户路径
 
@@ -32,7 +34,7 @@
 
 | 需要 | 现有机制 | 用法 |
 | --- | --- | --- |
-| 交付时的 workpad 检查 | `openItems()` + `WORKPAD_OPEN` / `acknowledgeOpen`（WORKPAD-SPEC §5.3，`server/delivery-gate.ts`） | L1 在其上加硬拒绝 |
+| 交付时的 workpad 检查 | `openItems()` + `WORKPAD_OPEN` / `acknowledgeOpen`（WORKPAD-SPEC §5.3，`server/delivery-gate.ts`） | L1 已删除（GUARDRAILS-SPEC D3），只剩清单缺失的 `SETUP_INCOMPLETE` |
 | 验证是否在当前代码上跑的 | `validationFreshness()`（`shared/workpad.ts`） | 直接用 |
 | 交付前的阶段 | 进入 In review 的 `status_changed` 带 `from` | 退回目标（§3.2） |
 | 退回后继续 | A1 回到最近的工作阶段（`resumeStage()`，`server/progress-rules.ts`） | 直接用 |
@@ -53,7 +55,7 @@
 
 ### 3.1 触发
 
-**agent** 调用 `flowly_update_status(in_review)`，通过 L1 并成功提交，项目开启了 Auto review，卡片未归档、不是设置卡片（§6.3），且有对这张卡生效的检查（§4.2）。人拖进 In review 不触发。
+**agent** 调用 `flowly_update_status(in_review)`，并成功提交，项目开启了 Auto review，卡片未归档、不是设置卡片（§6.3），且有对这张卡生效的检查（§4.2）。人拖进 In review 不触发。
 
 评审在**交付的那个 session 这一轮结束后**才开始（`agent.turn_ended`）；交付时该 session 已空闲则立即开始。交付之后同一轮里 agent 还可能改 workpad 或改动内容，这些会改变指纹让评审作废；只提交、推送不会（§3.6）。回合结束的 hook 先把评审入队，再做设置、模型、timeline 等读取（2026-11-13）。检查计算不等待这些读取（只有轮次取决于一个还没记下结束的回合时，才等本轮 `agent.turn_ended` 记下 `byUser`，最多 15 秒，§3.3）；只有返工消息等待本轮 `agent.turn_ended` 记录提交后才发送，防止返工的新回合开始后被旧回合的结束记录覆盖。记录失败则不发送返工，并把评审记为 Unavailable。
 
@@ -61,9 +63,7 @@
 
 ```mermaid
 stateDiagram-v2
-    [*] --> L1: agent 交付到 In review
-    L1 --> [*]: fail/stale → 当场拒绝（WORKPAD_FAILING），卡片不动
-    L1 --> Waiting: 通过，提交到 In review
+    [*] --> Waiting: agent 交付到 In review
     Waiting --> Reviewing: 交付回合结束且排到本卡
     Waiting --> Unavailable: 插件重启
     Reviewing --> Passed: 所有检查通过或不适用
@@ -75,7 +75,7 @@ stateDiagram-v2
     Reviewing --> Held: A1 让卡片离开 In review
     Held --> Passed: A1r 还原且内容未变（同样可到 Rework、Failed、NeedsUser、Unavailable）
     Held --> Cancelled: A1r 还原但内容变了
-    Rework --> L1: agent 修改后再次交付
+    Rework --> Waiting: agent 修改后再次交付
     Passed --> [*]: 留在 In review，放开被压住的未读
     Failed --> [*]: 移到 Blocked，进入 Attention
     Unavailable --> [*]: 留在 In review，进入 Attention
@@ -103,7 +103,7 @@ stateDiagram-v2
 ### 3.3 返工计数
 
 - `round` 从 1 开始，每次 Rework 后再交付 +1；已返工次数 = `round - 1`。`maxRounds = 2` 表示最多自动返工 2 次、最多评审 3 次；`maxRounds = 0` 表示第一次不通过就进 Blocked。
-- 重置为 1（2026-11-26 起只认人）：上一次评审不是 Rework；上一次评审结束后人改过卡片状态；人按 Rerun；上一次评审结束后，这张卡的 session 里有**人发消息开始的回合**（返工消息开始的那一回合除外）。回合是不是人发起的，看它 `agent.turn_ended` 事件的 `byUser`：Paseo 后台任务唤醒的回合（以 `<task-notification`、`<system-reminder` 等注入文本开始）为 false，不算；读不到 timeline 的回合（`byUser` 缺失）来源未知，不算，只有确认 `byUser` 为 true 的回合结束才重置（2026-11-27 改，之前按人算）。轮次取决于一个还没记下结束的回合（返工回合以外、上一次评审之后开始的回合，通常就是交付所在的回合）时，评审在开始前等它的 `agent.turn_ended` 写入，最多 15 秒；等不到时按已记下的事件判断（没结束的回合不算）。交付就在返工回合里时不等。
+- 重置为 1（2026-11-26 起只认人）：上一次评审不是 Rework；上一次评审结束后人改过卡片状态；人按 Rerun；上一次评审结束后，这张卡的 session 里有**人发消息开始的回合**（返工消息开始的那一回合除外）。回合是不是人发起的，看它 `agent.turn_ended` 事件的 `byUser`：Paseo 后台任务唤醒的回合（没有新的用户消息，或以 `<task-notification`、`<system-reminder` 等注入文本开始）和返工消息开始的回合为 false，不算（回合归属见 §3.7）；读不到 timeline 的回合（`byUser` 缺失）来源未知，不算，只有确认 `byUser` 为 true 的回合结束才重置（2026-11-27 改，之前按人算）。轮次取决于一个还没记下结束的回合（返工回合以外、上一次评审之后开始的回合，通常就是交付所在的回合）时，评审在开始前等它的 `agent.turn_ended` 写入，最多 15 秒；等不到时按已记下的事件判断（没结束的回合不算）。交付就在返工回合里时不等。
 - **返工用完（2026-12-08，取代每卡总上限）**：上一次评审是 Failed（R2，含 `maxRounds = 0` 时第一次就不通过），且之后**人没有介入**时，agent 的交付不启动自动评审：不跑命令，不建评审会话，卡片留在 In review，保留那次 Failed 的结果（Review failed），交付标记 `reviewWaiting` 在同一次写入里清掉；记一条 `review_skipped` 事件（actor=system，note “Auto review skipped: the N rework rounds were used up and no person has stepped in since”）。人介入指上一次评审结束后：人改过卡片状态；人按 Rerun；或这张卡的 session 里有**人发消息开始的回合**结束（判定同上一条的 `byUser`，只是 Failed 之后没有发返工消息，所以不排除任何回合）。人介入后下一次交付从 round 1 评审，再给一整轮 `maxRounds` 次返工。交付所在回合可能就是人发起的：没结束时同样最多等它 15 秒，等不到按没有介入处理。被跳过的卡留在 In review；项目关闭 Auto status 时人发消息也不会把它移出 In review，所以此后 agent 在 In review 里再次交付（状态不变的 `in_review` 写入）同样算交付并入队评审，按上面的规则决定跳过还是从 round 1 评审；只要卡在 In review 且最近一次评审是 Failed 就如此（交付被跳过、Blocked 泳道关闭时的 R2、旧版每卡上限留下的卡都是这样），其它状态不变的写入照旧不触发评审。这样的再次交付和其它交付一样：可以带 `worktree` 和 `disputes`，没带 `worktree` 时照样按输出里的 PR 找 worktree（§3.4）。一张卡总共评审多少次不再设上限：有人参与的长任务每次介入都拿到新的返工预算；没人看着的循环（后台唤醒交付）在用完 `maxRounds` 后停下，等人处理。旧数据里的 `task.reviewCount` 读入时忽略，不再写入。
 
 ### 3.4 交付指定的 worktree（2026-11-13）
@@ -166,12 +166,12 @@ stateDiagram-v2
 | severity | 含义 | 决定结果 |
 | --- | --- | --- |
 | `blocker` | 交付坏了东西，或没做到用户要的核心 | 是 |
-| `major` | 用户会因此退回的真缺陷或漏掉的要求 | 是 |
-| `minor` | 值得一提，但用户不会因此退回（措辞、风格、小的不一致、可选的改进） | 否 |
+| `major` | 用户或其使用者在正常使用中会遇到的真缺陷，或用户会因此退回的漏掉的要求 | 是 |
+| `minor` | 值得一提，但用户不会因此退回（措辞、风格、小的不一致、可选的改进）；以及只有罕见竞态、异常或恶意输入、罕见环境才会触发，且不丢数据、不泄露密钥的问题（2026-12-31） | 否 |
 
 - 缺 `severity` 的 `fail` 按 `major`（与以前一样会退回）。
 - **决定性**的项 = 参与判定（`gating`）且 `severity` 不是 `minor`。只有决定性的 `failed` 让评审不通过、发返工；`minor` 的 `failed` 照样记在评审记录里（抽屉显示 “Minor”，`get_task.review` 带 `severity`），不进返工消息，不计 Guardrails 的抓到、误判（§6.6 按 `na` 计）。
-- 返工轮（round ≥ 2，读增量 diff 时）：评审只复查上一轮没通过的项，并只找本轮改动引入的**回归**；上一轮没通过、这一轮仍以同样原因不通过的项保持原来的 severity；与本轮改动无关的新问题只能记 `minor`。评审可以省略上一轮通过、或只记了 `minor` 且没被本轮改动波及（上一轮引用的文件本轮没改）的项；daemon 在提示里给每个检查标明 `verdict: required` 或 `verdict: may be left out`（上一轮没通过、有争议、或上一轮 `minor` 引用的文件本轮改过的为 required，其余为 may be left out；省略的判定与标注同一规则，2026-11-27），评审不必自己推断。省略时 daemon 沿用上一轮的结果（只记 `minor` 的沿用状态、意见和位置，`reason` “Minor in the previous round; not judged again.”，2026-11-27）；仍有争议的项必须给结论，省略时记 `unavailable`；上一轮引用的文件本轮改过的 `minor` 项也必须给结论，省略同样记 `unavailable`。daemon 确定性地兜底：上一轮通过（`passed` / `na`）或只记了 `minor`（`minor` 的不通过或 `needs_user`，同样不参与判定，2026-11-27 加）的项这一轮判 `fail` 时，引用的 `file` 必须在本轮改动过的路径里，否则降为 `minor`（`reason` “Not caused by this round's changes.”）。上一轮有决定性不通过的项这一轮又判 `fail` 时，如果这是个新问题，也同样降为 `minor`（同一 `reason`，2026-11-27）。新问题要同时满足：引用的 `file` 不在本轮改动过的路径里；上一轮的不通过引用了文件；两条意见不是同一意见。同一意见指：`sameFinding` 成立（同一文件同一行，或用词重合度 ≥ 0.5）；或者两次引用同一个文件，且行号相差不超过 20 行，或任一方没写行号。所以同一个本轮没改的文件里，离上一轮那条较远、说法也不同的旧问题同样降为 `minor`（用户 2026-11-27 决定：为了收敛，接受换一行、换个说法的同一问题偶尔被当成新问题放过）。上一轮没引用文件、或判为同一意见时，保持原来的 severity，避免 agent 没修的问题被换个说法后放过。本轮改动过的路径：先取候选路径，即从上一次评审记下的 HEAD sha 到现在 git 列出的全部路径（`git diff <sha> --name-only -z`），加上未跟踪文件和评审 diff 里出现的路径。linked root 按仓库各算一次，并带仓库前缀；上一次评审之后才链进来的仓库没有上一次的 sha，它的候选取这次评审的完整路径表（与证据核对用的同一份）里这个仓库的全部路径，不从截断后的 diff 里取。候选不受评审 diff 64 KiB 截断的影响。候选中只有内容和上一次评审开始时的快照不同的路径才算本轮改动；快照里没有的路径当时还是上一个提交的内容，所以也算；目录（子模块）读不到提交，总是算。快照是每个路径的内容哈希，与 `fingerprint.content` 同时算。这样，上一轮交付时已有、本轮没动的未提交文件不算本轮改动。本轮改动过的路径在评审开始前算好；有上一次评审的快照时，返工轮提示里列出这些路径（最多 200 条），并说明 diff 里其它文件在上一次交付时就已改过（2026-11-27）；超过 200 条时只列前 200 条，并写明总数、没列出的 diff 文件也可能是本轮改动，不再说其它文件不是本轮的。快照写在插件数据目录的 `review-snapshots/<taskId>.json`（`{ version: 1, startedAt, files: { <路径>: <内容哈希> } }`，原子替换，只给 daemon 用，不进 board，也不发给客户端），每卡只留最近一次评审的；它的 `startedAt` 等于上一次评审的 `startedAt` 时才用，所以插件重启后的返工轮照样按快照判断（2026-11-27）。没有快照（这张卡此前没有评审在工作区算出内容摘要）、文件读不出或格式不对、或 `startedAt` 对不上时，候选全部算本轮改动，不报错；写失败只记日志，评审照常进行：这次运行期间仍用内存里的快照，插件重启后按“没有快照”处理。删卡、移除项目时删掉对应文件；插件启动时删掉已不存在的卡的文件。
+- 返工轮（读增量 diff 时：round ≥ 2，或轮次归 1 后沿用上一次结果的评审，§3.7）：评审只复查上一轮没通过的项，并只找本轮改动引入的**回归**；上一轮没通过、这一轮仍以同样原因不通过的项保持原来的 severity；与本轮改动无关的新问题只能记 `minor`。评审可以省略上一轮通过、或只记了 `minor` 且没被本轮改动波及（上一轮任一条意见引用的文件本轮都没改）的项；daemon 在提示里给每个检查标明 `verdict: required` 或 `verdict: may be left out`（上一轮没通过、有争议、或上一轮 `minor` 引用的文件本轮改过的为 required，其余为 may be left out；省略的判定与标注同一规则，2026-11-27），评审不必自己推断。省略时 daemon 沿用上一轮的结果（只记 `minor` 的沿用状态、意见和位置，`reason` “Minor in the previous round; not judged again.”，2026-11-27）；仍有争议的项必须给结论，省略时记 `unavailable`；上一轮引用的文件本轮改过的 `minor` 项也必须给结论，省略同样记 `unavailable`。daemon 确定性地兜底：上一轮通过（`passed` / `na`）或只记了 `minor`（`minor` 的不通过或 `needs_user`，同样不参与判定，2026-11-27 加）的项这一轮判 `fail` 时，引用的 `file` 必须在本轮改动过的路径里，否则降为 `minor`（`reason` “Not caused by this round's changes.”）。上一轮有决定性不通过的项这一轮又判 `fail` 时，如果这是个新问题，也同样降为 `minor`（同一 `reason`，2026-11-27）。新问题要同时满足：引用的 `file` 不在本轮改动过的路径里；上一轮的不通过引用了文件；两条意见不是同一意见。同一意见指：`sameFinding` 成立（同一文件同一行，或用词重合度 ≥ 0.5）；或者两次引用同一个文件，且行号相差不超过 20 行，或任一方没写行号。所以同一个本轮没改的文件里，离上一轮那条较远、说法也不同的旧问题同样降为 `minor`（用户 2026-11-27 决定：为了收敛，接受换一行、换个说法的同一问题偶尔被当成新问题放过）。上一轮没引用文件、或判为同一意见时，保持原来的 severity，避免 agent 没修的问题被换个说法后放过。本轮改动过的路径：先取候选路径，即从上一次评审记下的 HEAD sha 到现在 git 列出的全部路径（`git diff <sha> --name-only -z`），加上未跟踪文件和评审 diff 里出现的路径。linked root 按仓库各算一次，并带仓库前缀；上一次评审之后才链进来的仓库没有上一次的 sha，它的候选取这次评审的完整路径表（与证据核对用的同一份）里这个仓库的全部路径，不从截断后的 diff 里取。候选不受评审 diff 64 KiB 截断的影响。候选中只有内容和上一次评审开始时的快照不同的路径才算本轮改动；快照里没有的路径当时还是上一个提交的内容，所以也算；目录（子模块）读不到提交，总是算。快照是每个路径的内容哈希，与 `fingerprint.content` 同时算。这样，上一轮交付时已有、本轮没动的未提交文件不算本轮改动。本轮改动过的路径在评审开始前算好；有上一次评审的快照时，返工轮提示里列出这些路径（最多 200 条），并说明 diff 里其它文件在上一次交付时就已改过（2026-11-27）；超过 200 条时只列前 200 条，并写明总数、没列出的 diff 文件也可能是本轮改动，不再说其它文件不是本轮的。快照写在插件数据目录的 `review-snapshots/<taskId>.json`（`{ version: 1, startedAt, files: { <路径>: <内容哈希> } }`，原子替换，只给 daemon 用，不进 board，也不发给客户端），每卡只留最近一次评审的；它的 `startedAt` 等于上一次评审的 `startedAt` 时才用，所以插件重启后的返工轮照样按快照判断（2026-11-27）。没有快照（这张卡此前没有评审在工作区算出内容摘要）、文件读不出或格式不对、或 `startedAt` 对不上时，候选全部算本轮改动，不报错；写失败只记日志，评审照常进行：这次运行期间仍用内存里的快照，插件重启后按“没有快照”处理。删卡、移除项目时删掉对应文件；插件启动时删掉已不存在的卡的文件。
 
 **needs_user**：评审新增结论 `needs_user`（GUARDRAILS-SPEC §6.3），表示这一项 agent 做不到：要用户决定、要设备或账号、要别的团队、事情已经发生无法重做。`detail` 写人要做什么；没有 `detail` 的 `needs_user` 记为 `na`（`reason: "no detail"`）。不需要 `file` / `quote` 证据。总判定见 §4.5；不通过时返工消息另列这些项，告诉 agent 不要绕过、在交付说明里提一句（GUARDRAILS-SPEC §6.5）。
 
@@ -179,20 +179,31 @@ stateDiagram-v2
 
 **内容指纹**：`fingerprint.content` 是本次改动内容的摘要：按 GUARDRAILS-SPEC §6.2 取本次改动涉及的路径（worktree 卡为分支以来的改动加未跟踪文件，目录卡为未提交改动、最近 5 个提交和未跟踪文件；linked root 带仓库前缀），卡片自己的 worktree 里再并上与评审开始时 HEAD 不同的路径（`git diff <开始时 sha> --name-only` 加未跟踪文件），所以评审中改了或新加了集合外的文件，路径集合就变了，摘要随之不同；共享目录不并（别的会话的改动会让每次评审都作废，D6），评审中新加的文件不计。对每个路径的工作区内容（不存在记为删除；符号链接只记其指向的路径，不跟随；可执行位也算在内；目录即子模块，记为固定值，不读其提交；文件逐个流式读取）算 SHA-1，再对排序后的“路径 + 内容哈希”算一次，取 16 位。提交本身不改内容，所以 agent 提交、推送不会让结果作废；共享目录里别的会话改了本卡改动之外的文件也不会。共享目录里，开始时就在 diff 里的别人的文件被改，仍会让评审作废（无法区分归属，D6）。读不到时（git 失败）回退到比较 HEAD sha 与 dirty。
 
+### 3.7 回合归属与评审尺度（2026-12-31）
+
+状态：已实现。卡片 `1ebc5a36`。依据：`docs/verification/auto-review-rejections-2026-12-31/REPORT.md`（后台唤醒让返工轮次归 1 并污染护栏学习；一轮只报一条意见；罕见问题和需要授权的事也发返工；人发一句话后整卡重审）。决定见 D25–D27。
+
+**机器消息与回合归属**：
+
+- 不是人说的话：以返工标记 `[Flowly auto review` 开头的消息，以及 `<task-notification`、`<system-reminder`、`<command-`、`<local-command`、`<paseo-system` 开头的注入（`machineMessage`，`shared/machine-message.ts`，`byUser`、记忆线索、评审的对话共用）。
+- 回合结束时只读 `turnId` 与本回合相同的 timeline 条目（`turnEntries`，`server/turn-timeline.ts`）：后台唤醒的回合没有自己的 `user_message`，不再沿用上一条返工消息。事件没有 `turnId` 或条目都不带 `turnId`（旧宿主）时按最后一个回合读。
+- 之前被当成用户原话记下的数据在插件启动时清掉（GUARDRAILS-SPEC §4.1）。
+
+**轮次归 1 后的下一次评审**（人发过消息，或上一次已经通过后又交付）：`round` 照旧重置为 1（§3.3），但上一次的结果仍然作数，按返工轮读（增量 diff、§3.6 的沿用与降级）。条件：不是 Rerun；上一次评审是通过、返工、Failed 或 Needs you 且已结束；判断类检查没有停在 queued、running、skipped 或 unavailable；卡片标题和描述与上次相同（`fingerprint.brief`，两者的摘要）；worktree 相同；两次交付没有跨过方案与实现（要么都从 `design` 交付，要么都不是）。任一不满足就从头全量评审。worktree、阶段和“标题和描述相同”这三条对返工轮（round ≥ 2）同样适用（轮次号不变，全量评审）：方案的通过不能当作实现的通过，改过的要求也要重新判。升级前没记下摘要的结果按相同处理。
+
+- 上一次评审开始之后用户说的话（评审进行中发的也算）在提示里标 `(new since the previous review)`。有这样的话时内置检查必须重新给结论，评审按全量要求判它们；内置检查里引用这些原话的 `fail` 不受“只查回归”降级。
+- 这时对话读不出来，或有任一 session 的消息没读到，按可能有新要求处理：内置检查必须给结论，它的 `fail` 不降级。
+- 准则或卡片项的文字在两次评审之间改过（`items[].def` 记下判定时的文字摘要）：这一项不沿用上一次结果，按新检查判。
+
+**一轮交齐**：评审要在一轮里报全部 `blocker` 和 `major`。同一个检查有几个独立问题时，每个问题一条、用同一个 id；daemon 按分量排序（`fail` 在 `needs_user` 前，同类里 `blocker` 在 `major` 前，`minor` 在后），最重的一条决定该项的状态和 severity，其余决定性的放在该项的 `also`（最多 5 条）。返工消息、抽屉、`get_task.review` 和 Needs you 的原因逐条列出。返工轮的降级逐条判断，和上一轮该项的全部决定性意见比较：任一条没引用文件、位置相近或是同一意见，就保持原 severity。卡片项降级只看最重的一条。
+
+**需要授权或现场验证**：需要用户同意、而对话里没给的动作（部署、发布、合并、推送、发消息、改线上或共享系统），以及要线上环境或 agent 用不了的真机才能做的验证，判 `needs_user`，不判 `fail`。用户把工作分了阶段（先方案、后实现）时，内置检查只判当前交付的阶段。
+
 ## 4. 检查
 
-### 4.1 L1 Workpad（同步，D3）
+### 4.1 L1 Workpad（已删除）
 
-在 `flowly_update_status(in_review)` 里、交付提交之前计算。只在项目开启 Auto review 时生效。
-
-| workpad 状态 | 结果 |
-| --- | --- |
-| 没有 workpad | 照现有 `SETUP_INCOMPLETE`（先拒后放） |
-| 有 `fail` 的验证项 | 拒绝，`acknowledgeOpen` 无效 |
-| 有 `stale` 的 pass | 拒绝，`acknowledgeOpen` 无效 |
-| 有未勾选的验收标准，或 `unrun` 的验证项 | 照现有 `WORKPAD_OPEN`（先拒后放） |
-
-错误码 `WORKPAD_FAILING`（不提交、不写回执、可重试）：“Auto review is on for this project: {n} workpad checks failed or are out of date: … Fix them and rerun the checks on the current code before delivering. acknowledgeOpen does not apply.” workpad 是 agent 的自报，L1 只拦 agent 自己承认的问题；它不是评审的尺子（D12）。
+原来在交付时按 agent 自报的验证项拒绝交付（错误码 `WORKPAD_FAILING`）。GUARDRAILS-SPEC D3 删掉了验证项和这道拒绝；交付时只剩卡片设置缺失的 `SETUP_INCOMPLETE`（CARD-SETUP-SPEC §3.4）。
 
 ### 4.2 检查的种类
 
@@ -205,10 +216,10 @@ stateDiagram-v2
 界面上统一叫“检查”，用图标区分命令与判断。
 
 - **生效的检查**：内置检查（未暂停时）+ 没有 `off`、且 `types` 为空或包含卡片 type 的命令检查和 LLM 检查。卡片没有 type 时所有未暂停的检查都生效。
-- 没有生效的检查时只有 L1，交付不启动评审。
+- 没有生效的检查时交付不启动评审。
 - **内置检查的尺子**（按这个顺序给评审 session）：
   1. 卡片标题和描述；
-  2. 用户在这张卡各 session 里说的话：每个 session 的 projected timeline 末尾 200 条里的 `user_message`，以及问题工具里的问答（2026-11-26 加，GUARDRAILS-SPEC E2）：Claude `AskUserQuestion` 与 Codex `request_user_input` 的已完成调用，解析与记忆的 `answer` 线索相同（`questionAnswers`，`shared/memory.ts`），每个回答一条，问题和完整回答分开保存（`{ ask, answer }`），给评审时写成 `Answered the agent's question: "<问题>" → <回答>`（被关掉或失败的提问没有条目）。Paseo 0.22 起 Claude 的已回答提问在 timeline 里只剩纯文本，后面的问题与回答里的段落分不开，所以逐题的问答取自权限钩子（2026-12-28，`ClaudeQuestions`，`server/claude-questions.ts`）：问题来自权限请求（`agent.permission.before`，`input.questions`），回答来自它的结果（`agent.permission.after`，`updatedInput.answers`，按完整问题取，没有这个键才按标题取；留空的回答算没有回答），按 session 和 `metadata.toolUseId`（即 timeline 里的 call id）配对，只在内存里记下、不写盘，只记 Flowly 管理的 session，数量上限与下面的 Codex 提问相同。钩子没有记录时（例如回答后插件重载过）按纯文本读：第一个问题之后没有空行，就只有这一题的回答，照常使用；有空行则边界不明，整段标 `unsure`，只给评审作上下文，并写明不可引用，不能作为 `quote` 证据的出处。Codex 异步问题（`request_user_input_async`）以 “Answers to your questions:” 开头的回答消息，按它实际回答的那次调用读取：Paseo 的 timeline 只以纯文本保存这类问题和回答，Flowly 从权限钩子取原文——问题标题取自每个问题发出时的权限请求（`agent.permission.before`，`request.input.questions[].question`，请求 id 为 `permission-<callId>`），回答取自用户回答时这个请求的结果（`agent.permission.after`，同一请求 id，`resolution.updatedInput.answers` 里的题目序号（`"0"` 起，Paseo 0.22）或 `"Question <n>"`，去掉首尾空白），按 session 和 call id 只在内存里记下（`AsyncQuestionTitles`，`server/async-questions.ts`；未回答、已回答、已关闭三类各记每个 session 最近 20 个，最多 200 个 session，标题超过 500 字不记；提问时（`agent.permission.before`）随即读这个 session 的 timeline `epoch`（只读末尾 1 条，不阻塞钩子），只在提问还没被回答时记下它和读完的时刻，只记第一次；已回答的同时记下获答时间（钩子触发的时刻）；不写盘；被关闭或没答全的提问只记为已关闭）。Flowly 用这次调用的标题和回答按 Paseo 的格式拼出回答消息（`codexAnswersMessage`），读对话时这个 session 的某条回答消息与它逐字相同（不去首尾空白），才读成这次调用的问答，回答里的空行和换行原样保留（多行问题也按原文配对）；问题只作上下文，给评审时和其它问答一样把空白折成一个空格；只在能确定这条消息归谁时才读成问答（`answeredCalls`），条件全部满足：①消息与这次调用拼出的消息逐字相同（不去首尾空白）；②这次调用自己的 `request_user_input_async` 工具调用（同一 call id，取第一次出现的位置：回答后 Paseo 可能在后面再加一条）在 timeline 里，且在这条消息之前；钩子记下的调用不在 timeline 里，说明它已被回退移除（Paseo 也按 timeline 里的这些调用决定保留哪些提问），不计入；③这条消息之前没有钩子不知道结果的提问（插件重载前问的、标题太长没记、超出数量上限的）：它可能发出了同样的文字；问了又被关闭、没答全的提问钩子记为已关闭，不算未知；④两次调用可能拼出逐字相同的消息（后一次的多行回答恰好写成前一次“下一个问题 + 回答”的样子），同一文本的回答消息与拼出它的调用一样多时，才按顺序一一配对（timeline 里回答消息的先后就是用户回答的先后，调用也按回答顺序记下），每次调用都在所配消息之前；⑤所配消息在 timeline 里的时间与这次调用的获答时间相差不超过 60 秒（`answerMessageWindowMs`）：Paseo 在用户提交回答时当场发出这条消息（会话在运行就插进当前回合，空闲就作为新一轮的第一条），与钩子只差几秒；消息时间缺失或读不出也不配对；⑥获答之后 timeline 没有被回退过：评审读到的 `epoch` 与提问时读到的相同，且那次读取在所配消息之前（时间早于消息的时间）就已读完。Paseo 0.18 起回退不再换 `epoch`，而是在 timeline 页里列出 `retirements`：任何一条的 `seq` 在这次提问的工具调用之后（或该调用没有 `seqStart`），也算回退过，不配对（`rewoundSince`）。更早的 Paseo 每次回退都重建 timeline 并换一个新的随机 `epoch`，旧的不会再出现，所以两者相同就说明从那次读取到评审之间没有回退，消息写入的时刻也在其中；不用获答后才读的 `epoch`，因为回退可能抢在这次读取之前。回退可能移除了真正的回答消息，之后用户手动打出逐字相同的文字（不论多快）与它无法区分，所以回退过就不配对；提问时没读到 `epoch`、或获答前还没读完也不配对（2026-11-26 用户要求处理“回退后手动重打同文”）。不防的情况：提问时那次读取一直没读完，直到用户回答、又回退了会话之后才读完（读一次只要几毫秒，用户读题加答题要几秒），这时回退后手动重打的同文可能被读成问答，后果只是引语出处标错，不影响退回或放行；Paseo 只在提问时和回答后通知插件，没有能证明读取早于答案写入的时刻，真要证明只能不拆分 Codex 回答（2026-11-27 用户决定不防，对评审的这条意见提争议）。要判断这些，需要这个 session 的全部提问调用：评审读到的末尾 200 条没到开头（`hasOlder` 不为 false，缺失也按没到开头算）、且其中有能配对的回答消息时，往前翻页直到开头（末尾 200 条之外最多再往前读 2000 条，合计约 2200 条，`pairingHistoryLimit`）；到不了开头、翻页途中 timeline 变了（`epoch` 变化、`reset`、`staleCursor`）都不配对。任一条件不满足（例如回退移除了回答却留下提问、插件重载前已回答过同文的提问、获答后会话回退过），这一文本的消息都整条保留；同一 session 里标题相同的其它提问不会被错配。找不到对应的已回答调用（别的 session、插件重载或 daemon 重启之后）时不猜，整条按用户自己的消息读取，全文都可作引语出处（2026-11-26；记忆线索的切分规则见 PROJECT-MEMORY-SPEC §4.0）。去掉以 `[Flowly auto review` 开头的返工消息，消息和问答一起按时间排列，保留最新的 30 条，每条不超过 1 500 字（问答的这个上限只管回答，问题另截到 500 字）；合计不超过 12 000 字，按交给评审的整行计（问答连同问题和 `Answered the agent's question: "…" →` 这些格式字一起算，所以问题很长时可能挤掉更早的消息）；读不到时写 “(conversation unavailable)”，照样评审。问答里只有用户的回答可以作为 `quote` 证据的出处，用保存下来的回答字段整条核对，不从拼好的那一行里切分（回答本身可能含 “→”，例如 `Rename "Retry" → "Rerun" in the drawer`，引用其中任一段都算）；agent 的问题只作上下文（例如用户对“要加重跑按钮吗？”答“不要”，引用“加重跑按钮”不算证据；GUARDRAILS-SPEC §6.3）；
+  2. 用户在这张卡各 session 里说的话：每个 session 的 projected timeline 末尾 200 条里的 `user_message`（有上一次评审而末尾 200 条没覆盖到它开始的时刻时，继续往前翻到覆盖为止，最多再读 2000 条；翻不到按这个 session 没读全处理，§3.7），以及问题工具里的问答（2026-11-26 加，GUARDRAILS-SPEC E2）：Claude `AskUserQuestion` 与 Codex `request_user_input` 的已完成调用，解析与记忆的 `answer` 线索相同（`questionAnswers`，`shared/memory.ts`），每个回答一条，问题和完整回答分开保存（`{ ask, answer }`），给评审时写成 `Answered the agent's question: "<问题>" → <回答>`（被关掉或失败的提问没有条目）。Paseo 0.22 起 Claude 的已回答提问在 timeline 里只剩纯文本，后面的问题与回答里的段落分不开，所以逐题的问答取自权限钩子（2026-12-28，`ClaudeQuestions`，`server/claude-questions.ts`）：问题来自权限请求（`agent.permission.before`，`input.questions`），回答来自它的结果（`agent.permission.after`，`updatedInput.answers`，按完整问题取，没有这个键才按标题取；留空的回答算没有回答），按 session 和 `metadata.toolUseId`（即 timeline 里的 call id）配对，只在内存里记下、不写盘，只记 Flowly 管理的 session，数量上限与下面的 Codex 提问相同。钩子没有记录时（例如回答后插件重载过）按纯文本读：第一个问题之后没有空行，就只有这一题的回答，照常使用；有空行则边界不明，整段标 `unsure`，只给评审作上下文，并写明不可引用，不能作为 `quote` 证据的出处。Codex 异步问题（`request_user_input_async`）以 “Answers to your questions:” 开头的回答消息，按它实际回答的那次调用读取：Paseo 的 timeline 只以纯文本保存这类问题和回答，Flowly 从权限钩子取原文——问题标题取自每个问题发出时的权限请求（`agent.permission.before`，`request.input.questions[].question`，请求 id 为 `permission-<callId>`），回答取自用户回答时这个请求的结果（`agent.permission.after`，同一请求 id，`resolution.updatedInput.answers` 里的题目序号（`"0"` 起，Paseo 0.22）或 `"Question <n>"`，去掉首尾空白），按 session 和 call id 只在内存里记下（`AsyncQuestionTitles`，`server/async-questions.ts`；未回答、已回答、已关闭三类各记每个 session 最近 20 个，最多 200 个 session，标题超过 500 字不记；提问时（`agent.permission.before`）随即读这个 session 的 timeline `epoch`（只读末尾 1 条，不阻塞钩子），只在提问还没被回答时记下它和读完的时刻，只记第一次；已回答的同时记下获答时间（钩子触发的时刻）；不写盘；被关闭或没答全的提问只记为已关闭）。Flowly 用这次调用的标题和回答按 Paseo 的格式拼出回答消息（`codexAnswersMessage`），读对话时这个 session 的某条回答消息与它逐字相同（不去首尾空白），才读成这次调用的问答，回答里的空行和换行原样保留（多行问题也按原文配对）；问题只作上下文，给评审时和其它问答一样把空白折成一个空格；只在能确定这条消息归谁时才读成问答（`answeredCalls`），条件全部满足：①消息与这次调用拼出的消息逐字相同（不去首尾空白）；②这次调用自己的 `request_user_input_async` 工具调用（同一 call id，取第一次出现的位置：回答后 Paseo 可能在后面再加一条）在 timeline 里，且在这条消息之前；钩子记下的调用不在 timeline 里，说明它已被回退移除（Paseo 也按 timeline 里的这些调用决定保留哪些提问），不计入；③这条消息之前没有钩子不知道结果的提问（插件重载前问的、标题太长没记、超出数量上限的）：它可能发出了同样的文字；问了又被关闭、没答全的提问钩子记为已关闭，不算未知；④两次调用可能拼出逐字相同的消息（后一次的多行回答恰好写成前一次“下一个问题 + 回答”的样子），同一文本的回答消息与拼出它的调用一样多时，才按顺序一一配对（timeline 里回答消息的先后就是用户回答的先后，调用也按回答顺序记下），每次调用都在所配消息之前；⑤所配消息在 timeline 里的时间与这次调用的获答时间相差不超过 60 秒（`answerMessageWindowMs`）：Paseo 在用户提交回答时当场发出这条消息（会话在运行就插进当前回合，空闲就作为新一轮的第一条），与钩子只差几秒；消息时间缺失或读不出也不配对；⑥获答之后 timeline 没有被回退过：评审读到的 `epoch` 与提问时读到的相同，且那次读取在所配消息之前（时间早于消息的时间）就已读完。Paseo 0.18 起回退不再换 `epoch`，而是在 timeline 页里列出 `retirements`：任何一条的 `seq` 在这次提问的工具调用之后（或该调用没有 `seqStart`），也算回退过，不配对（`rewoundSince`）。更早的 Paseo 每次回退都重建 timeline 并换一个新的随机 `epoch`，旧的不会再出现，所以两者相同就说明从那次读取到评审之间没有回退，消息写入的时刻也在其中；不用获答后才读的 `epoch`，因为回退可能抢在这次读取之前。回退可能移除了真正的回答消息，之后用户手动打出逐字相同的文字（不论多快）与它无法区分，所以回退过就不配对；提问时没读到 `epoch`、或获答前还没读完也不配对（2026-11-26 用户要求处理“回退后手动重打同文”）。不防的情况：提问时那次读取一直没读完，直到用户回答、又回退了会话之后才读完（读一次只要几毫秒，用户读题加答题要几秒），这时回退后手动重打的同文可能被读成问答，后果只是引语出处标错，不影响退回或放行；Paseo 只在提问时和回答后通知插件，没有能证明读取早于答案写入的时刻，真要证明只能不拆分 Codex 回答（2026-11-27 用户决定不防，对评审的这条意见提争议）。要判断这些，需要这个 session 的全部提问调用：评审读到的末尾 200 条没到开头（`hasOlder` 不为 false，缺失也按没到开头算）、且其中有能配对的回答消息时，往前翻页直到开头（末尾 200 条之外最多再往前读 2000 条，合计约 2200 条，`pairingHistoryLimit`）；到不了开头、翻页途中 timeline 变了（`epoch` 变化、`reset`、`staleCursor`）都不配对。任一条件不满足（例如回退移除了回答却留下提问、插件重载前已回答过同文的提问、获答后会话回退过），这一文本的消息都整条保留；同一 session 里标题相同的其它提问不会被错配。找不到对应的已回答调用（别的 session、插件重载或 daemon 重启之后）时不猜，整条按用户自己的消息读取，全文都可作引语出处（2026-11-26；记忆线索的切分规则见 PROJECT-MEMORY-SPEC §4.0）。去掉以 `[Flowly auto review` 开头的返工消息，消息和问答一起按时间排列，保留最新的 30 条，每条不超过 1 500 字（问答的这个上限只管回答，问题另截到 500 字）；合计不超过 12 000 字，按交给评审的整行计（问答连同问题和 `Answered the agent's question: "…" →` 这些格式字一起算，所以问题很长时可能挤掉更早的消息）；读不到时写 “(conversation unavailable)”，照样评审。问答里只有用户的回答可以作为 `quote` 证据的出处，用保存下来的回答字段整条核对，不从拼好的那一行里切分（回答本身可能含 “→”，例如 `Rename "Retry" → "Rerun" in the drawer`，引用其中任一段都算）；agent 的问题只作上下文（例如用户对“要加重跑按钮吗？”答“不要”，引用“加重跑按钮”不算证据；GUARDRAILS-SPEC §6.3）；
   3. workpad（验收、验证、困惑点）与交付 note，标明 “the agent's own report, context only”。
 - 内置检查的判定要求：较新的指示覆盖较早的；对话里说过先不做的不算缺；请求太含糊无法判断时判 `na`；不对照 workpad 判定。共享工作区（非 worktree，评审记录 `shared`）时另加一句：diff 里与本卡无关的改动可能属于别的卡，不据此判 fail，只在用户要求的事没做到或做错时判 fail。
 - 内置检查不能删除，只能暂停（`goal: false`）。它的结果 id 固定为 `goal`，其他检查不能用这个 id。
@@ -257,14 +268,14 @@ stateDiagram-v2
   Commands: 1/2 passed
   ✗ Unit tests (npm test) exited 1:
       expected 410, got 404 (links.test.ts:88)
-  LLM review: skipped (command rules failed)
-  Fix these, rerun the affected checks, update the workpad and deliver to In review again.
+  Review: skipped (a command failed)
+  Fix these, rerun the checks, update the acceptance list and deliver to In review again. If a finding is wrong, deliver with disputes=[{id, reason}].
   ```
 
   命令都通过、判断类检查有不通过时，按 `✗ <name>: <detail> (<file>:<line>)` 逐条列出。
 - `flowly_get_task.review`：state、round、maxRounds、reason、startedAt、finishedAt，以及每条检查的 id、kind、name、state、command、exitCode、timedOut、tail（≤ 2000 字）、detail、file、line、reason。`task` 里不重复这份记录。
-- `flowly_get_task.reviewRules`（项目开启时）：对本卡生效的检查（含内置检查是否开启）、`maxRounds`，以及只在其中有判断类检查时才带的 `guidance`。设置卡片和当前草案的来源卡片拿全部检查（含暂停的和 `types`）与 `guidance`，并附草案全文；其他卡片有草案时只附来源卡片和时间。设置卡片和草案来源卡片即使项目关闭也带。
-- skill 和 `flowly_update_status` 的说明写明 `WORKPAD_FAILING` 与返工消息：先处理这些意见；评审会对照用户在会话里的要求。
+- 对本卡生效的命令与准则在 `flowly_get_task.guardrails`（GUARDRAILS-SPEC §5.2），取代原来的 `reviewRules`。
+- skill 和 `flowly_update_status` 的说明写明返工消息：先处理这些意见；评审会对照用户在会话里的要求。
 
 ## 6. 配置
 
@@ -580,12 +591,15 @@ Auto review                                   [开]
 | D22 | 轮次重置与总量（2026-11-26） | 只认人的消息（`byUser`）和人的操作；~~每卡评审 10 次后不再自动返工~~（2026-12-08 用户推翻：有人参与的长任务撞上限后整段新工作都不再评审，卡片 b97151d8；改为返工用完后只停到人介入为止，§3.3）；卡片项连续 3 次不通过且意见两两不同时降级（用户卡片 a333fd46） |
 | D23 | 指纹（2026-11-26） | 按内容：本次改动路径的内容摘要 + workpad revision，不再用 task revision。用户原话是“sha、diff 哈希、workpad revision”；实现者改用“改动路径的工作区内容哈希”，因为 sha 会让“提交推送”这类没有改内容的回合也作废结果，而 diff 哈希在目录卡上随提交变化 |
 | D24 | 人挪卡后评审怎么办（2026-11-26） | 立即停掉评审会话和命令，记 Cancelled；A1（人发消息）不停，结果挂起，A1r 还原且内容未变时生效（用户卡片 a333fd46） |
+| D25 | 后台唤醒和返工消息算不算人发的（2026-12-31） | 不算。按回合的 `turnId` 读内容，机器消息单独识别；已记下的污染数据启动时清掉 |
+| D26 | 评审尺度（2026-12-31，用户批准） | 一轮交齐；罕见问题记 `minor`；需要授权或现场验证的记 `needs_user`；分阶段只判当前阶段。接受的代价：少数真的罕见问题会漏掉 |
+| D27 | 人发消息后轮次归 1，要不要整卡重审（2026-12-31，用户批准） | 不要。沿用上一次结果，只查回归和用户的新要求；改了标题或描述、Rerun、换了 worktree 时整卡重审 |
 
 ## 12. 分期
 
-1. **P1（已实现）**：L1、命令检查、评审记录、卡面状态与 Attention、R1/R2、返工投递、项目设置。
+1. **P1（已实现）**：L1（后来删除，§4.1）、命令检查、评审记录、卡面状态与 Attention、R1/R2、返工投递、项目设置。
 2. **P2（已实现）**：规则列表（命令 + LLM、类型过滤、暂停）、设置卡片与草案（`at` 核对、`baseHash` 确认）、评审 session、Review 模型、逐条结果、`get_task.reviewRules`。
-3. **P3（未实现）**：
+3. **P3（已实现，配置部分后来被 GUARDRAILS-SPEC 取代）**：
    1. 内置检查与用户原话输入（§4.2、§4.4），设置说明去掉 “Workpad acceptance met”；
    2. 命令识别与 Use these（§6.1），设置界面按 §9.3 调整，Set up with AI 改名 Adjust with AI；
    3. 抽屉以评审结果为主（§9.2）；
@@ -597,7 +611,7 @@ Auto review                                   [开]
 
 ### 13.1 P1、P2（回归）
 
-- 项目开启后，agent 交付时 workpad 有 fail 或 stale → `WORKPAD_FAILING`，带 `acknowledgeOpen=true` 也拒绝，卡片不动；项目关闭时与以前一致。
+- 交付调用不返回 `WORKPAD_OPEN` / `WORKPAD_FAILING`（2026-10-28 起，GUARDRAILS-SPEC §14）。
 - agent 交付 → 该 session 这一轮结束后开始评审，期间该卡不因未读进入 Attention；通过后显示 Review passed，未读照常进入 Attention。
 - 从 Test 交付、一条命令退出码非 0 → 回到 Test，Reworking 1/N，原 session 收到带标识的返工消息，`get_task.review` 有意见；A1 没有把卡改到 Development。
 - 已返工 `maxRounds` 次后再次不通过 → Blocked、Review failed、Attention，不再发消息；`maxRounds = 0` 时第一次就进 Blocked；Blocked 泳道关闭时留在 In review。
@@ -652,3 +666,11 @@ Auto review                                   [开]
 - 评审中 agent 只提交、不改内容：结果保留。评审中 workpad 改了，或本次改动的文件内容变了：Cancelled。
 - 评审中人把卡拖出 In review：命令进程和评审 session 立即结束（不等跑完），评审为 Cancelled，原因 “A person moved the card during the review.”。
 - 评审中人在卡片 session 发消息（A1 把卡移到 Development），评审跑完时卡仍在 Development：结果挂起；那一轮没有汇报、A1r 把卡还原后，内容未变则结果生效（例如通过则显示 Review passed，不通过则按 R1 退回并发返工）；内容变了则为 Review cancelled。
+
+### 13.5 回合归属与评审尺度（§3.7，2026-12-31）
+
+- 返工后交付 session 被后台任务唤醒（没有新的用户消息）再交付：round 为 2/N，不是 1/N；`guardrails.json` 不新增返工消息的线索。
+- 启动时返工消息和注入文本的线索被删、引用它们的 `open` 卡片项被关闭，`removed/` 下有备份；没有这类数据时不写文件。
+- 一个检查两个决定性问题：返工消息两行都在；下一轮修好一个、没修的那个仍按原 severity 退回。
+- 人发一条不含新要求的消息后交付：上一次通过的项沿用，旧问题换个说法只记 `minor`；消息里提了新要求：内置检查必须给结论，引用该原话的 `fail` 照常退回。
+- 改了卡片描述后交付：整卡重审。

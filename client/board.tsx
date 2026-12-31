@@ -174,6 +174,7 @@ const tipText: Record<TipId, (compact?: boolean) => string> = {
   "first-skill-draft": () => t("Insights drafted a skill from your cards. Open Insights to add it to the project."),
   search: () => t("Find past cards, notes, workpads and deliverables with the search button or S."),
   "first-workflow-insight": () => t("Workflow insights found repeated work worth keeping. Open Insights to turn a suggestion into a card."),
+  "guideline-suggestion": () => t("Reviews keep finding the same problem. Open Insights to add it as a guideline."),
   "lane-swipe": () => t("Swipe left or right to switch lanes."),
   "card-images": () => t("Cards can hold images: paste or drop them into the description in Edit task. Agents see them as part of the description."),
   "card-display": (compact) => compact
@@ -1165,10 +1166,10 @@ function BoardContent(
   const projectAttention = useMemo(() => attention.filter((i) => i.project.id === project?.id), [attention, project?.id]);
   // First-run guidance (ONBOARDING-SPEC): the welcome tour, empty-board hint and one-time tips.
   const onboarding = useOnboarding();
-  // Tips "first-skill-draft" and "first-workflow-insight": one read per project while either is unseen and the feature on; never polls.
+  // Tips "first-skill-draft", "first-workflow-insight" and "guideline-suggestion": one read per project while one is unseen and the feature on; never polls.
   const workflowPrefs = useSettings(workflowInsightsSettings);
   const workflowOn = workflowPrefs.status === "ready" && workflowSettingsValues(workflowPrefs.values).enabled;
-  const workflowTipDue = !!project && workflowOn && !!onboarding.values && !(onboarding.values.tipsSeen.includes("first-workflow-insight") && onboarding.values.tipsSeen.includes("first-skill-draft"));
+  const workflowTipDue = !!project && workflowOn && !!onboarding.values && !(["first-workflow-insight", "first-skill-draft", "guideline-suggestion"].every((id) => onboarding.values!.tipsSeen.includes(id)));
   const workflowView = useWorkflowInsightsQuery(project?.id || "", boardActive && workflowTipDue, false);
   const inPanel = !!props.workspaceId;
   const dialogOpen = !!menu || !!projectForm || !!taskForm || !!removing || !!deleting || !!wrapPrompt || !!linking;
@@ -1274,7 +1275,8 @@ function BoardContent(
           sessionRewind: !!task && !!cardIndex.agentsByWorkspace.get(task.workspaceId)?.some((a) => rewindModes(paseo, a).length > 0),
           fullSidebar: !!task && !!currentDetail && (!!currentDetail.artifacts.length || !!currentDetail.ideas.length),
           hasSummary: !task && !!summaries.data?.latest.some((e) => projectTasks.some((x) => x.id === e.taskId)),
-          workflowSuggestion: features.insights && workflowTipDue && !!workflowView.data?.findings.some((f) => f.status === "open" && !(f.target === "skill" && f.skill)),
+          workflowSuggestion: features.insights && workflowTipDue && !!workflowView.data?.findings.some((f) => f.status === "open" && f.target !== "guideline" && !(f.target === "skill" && f.skill)),
+          guidelineSuggestion: features.insights && guardrailsOn && workflowTipDue && !!workflowView.data?.findings.some((f) => f.status === "open" && f.target === "guideline"),
           skillDraft: features.insights && workflowTipDue && !!workflowView.data?.findings.some((f) => f.status === "open" && f.target === "skill" && !!f.skill),
           searchable: !task && projectTasks.filter((x) => !x.archivedAt).length >= 10,
           reviewShown: !task && projectTasks.some((x) => !!visibleReview(x)),

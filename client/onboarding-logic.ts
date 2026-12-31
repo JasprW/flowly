@@ -29,7 +29,7 @@ export function welcomeDecision(input: {
   return input.blocked ? "wait" : "show";
 }
 
-export const tipIds = ["first-card", "needs-you", "first-idea", "first-done", "first-artifact", "first-tag", "agent-question", "older-finished", "next-move", "first-ticket", "jira-connect", "project-menu", "first-workpad", "subagents", "card-display", "first-workflow-insight", "attention-dismiss", "sidebar-order", "connectors", "session-history", "ai-language", "summary-models", "first-skill-draft", "search", "lane-swipe", "auto-review", "first-guardrail", "session-composer-fill", "settings-entry", "card-images", "review-needs-you", "session-rewind"] as const;
+export const tipIds = ["first-card", "needs-you", "first-idea", "first-done", "first-artifact", "first-tag", "agent-question", "older-finished", "next-move", "first-ticket", "jira-connect", "project-menu", "first-workpad", "subagents", "card-display", "first-workflow-insight", "attention-dismiss", "sidebar-order", "connectors", "session-history", "ai-language", "summary-models", "first-skill-draft", "search", "lane-swipe", "auto-review", "first-guardrail", "session-composer-fill", "settings-entry", "card-images", "review-needs-you", "session-rewind", "guideline-suggestion"] as const;
 export type TipId = (typeof tipIds)[number];
 
 export interface TipFacts {
@@ -67,6 +67,8 @@ export interface TipFacts {
   busyBoard: boolean;
   /** Workflow insights has an open suggestion for the current project (WORKFLOW-INSIGHTS-SPEC §8). */
   workflowSuggestion: boolean;
+  /** Workflow insights suggests a guideline for the current project, waiting to be confirmed (GUARDRAILS-SPEC §7.3). */
+  guidelineSuggestion: boolean;
   /** Three or more cards are in Attention, none of them dismissed yet (ATTENTION-DISMISS-SPEC §6). */
   crowdedAttention: boolean;
   /** A card's sidebar is open and shows at least one artifact or idea, so it has several sections (DRAWER-SPEC, Section order). */
@@ -129,13 +131,14 @@ const tipFact: Record<Exclude<TipId, "settings-entry">, keyof TipFacts> = {
   "card-images": "imageInput",
   "session-composer-fill": "sessionComposerFill",
   "session-rewind": "sessionRewind",
+  "guideline-suggestion": "guidelineSuggestion",
 };
 
 /** The one tip to show now: first in priority order whose fact holds and that was not shown before. */
 export function nextTip(input: { tipsSeen: readonly string[]; facts: TipFacts; blocked: boolean }): TipId | null {
   if (input.blocked) return null;
   // Waiting for the user outranks introductions; the answer-in-session tip is the more specific one.
-  const order: Exclude<TipId, "settings-entry">[] = ["agent-question", "needs-you", "attention-dismiss", "first-done", "older-finished", "next-move", "review-needs-you", "auto-review", "first-guardrail", "first-workpad", "subagents", "first-idea", "first-skill-draft", "first-workflow-insight", "ai-language", "summary-models", "first-artifact", "card-images", "first-ticket", "first-tag", "first-card", "lane-swipe", "card-display", "search", "connectors", "session-history", "session-rewind", "session-composer-fill", "sidebar-order", "project-menu", "jira-connect"];
+  const order: Exclude<TipId, "settings-entry">[] = ["agent-question", "needs-you", "attention-dismiss", "first-done", "older-finished", "next-move", "review-needs-you", "auto-review", "first-guardrail", "guideline-suggestion", "first-workpad", "subagents", "first-idea", "first-skill-draft", "first-workflow-insight", "ai-language", "summary-models", "first-artifact", "card-images", "first-ticket", "first-tag", "first-card", "lane-swipe", "card-display", "search", "connectors", "session-history", "session-rewind", "session-composer-fill", "sidebar-order", "project-menu", "jira-connect"];
   return order.find((id) => input.facts[tipFact[id]] && !input.tipsSeen.includes(id)) ?? null;
 }
 

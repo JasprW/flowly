@@ -67,8 +67,6 @@ export const guardrailLimits = {
   /** §6.7 */
   misfireDays: 30,
   misfirePause: 2,
-  neverCaughtReviews: 20,
-  missedDays: 90,
   unusedDays: 90,
   /** §4.5 */
   observeReviews: 3,
@@ -282,8 +280,8 @@ export function caughtIds(previous: readonly ItemResult[] | undefined, current: 
 export type Retirement = { state: GuardrailState; reason: string };
 
 /**
- * What an entry should become now, or null to leave it. Guidelines: two misfires in 30 days pause it; 20 reviews
- * that never caught anything (and nothing missed in 90 days) archive it. Commands: three unavailable runs in a row
+ * What an entry should become now, or null to leave it. Guidelines: two misfires in 30 days pause it; one that always
+ * passes stays (sessions are told about it, so that may be why it passes). Commands: three unavailable runs in a row
  * pause it; an observing command with 3 reviews and a pass becomes active. Notes: 90 days without use archive
  * them (counted from creation when never used); pinned notes stay.
  */
@@ -292,8 +290,6 @@ export function retirement(entry: GuardrailEntry, now: number): Retirement | nul
   if (entry.kind === "guideline" && entry.state === "active") {
     const recent = (entry.counts.misfireAt || []).filter((at) => within(at, guardrailLimits.misfireDays)).length;
     if (recent >= guardrailLimits.misfirePause) return { state: "paused", reason: "misfired twice in 30 days" };
-    if (entry.counts.reviews >= guardrailLimits.neverCaughtReviews && entry.counts.caught === 0 && !within(entry.counts.lastMissedAt, guardrailLimits.missedDays))
-      return { state: "archived", reason: "never caught anything" };
     return null;
   }
   if (entry.kind === "command" && (entry.state === "active" || entry.state === "observing")) {
@@ -528,7 +524,7 @@ export const catchUpLimits = { clues: 30, days: 7, clue: 600 } as const;
 /** One Summary-model call over the week's rework words when card summaries are off (§7.3 step 1). Agent-facing English. */
 export function catchUpPrompt(clues: readonly { taskId: string; text: string }[], section: readonly string[]): string {
   return [
-    "Each numbered message below is what the owner of a software project wrote to a coding agent while a card was waiting in review. For each one decide whether the owner is correcting work the agent delivered (not a new request, not a follow-up, not chat such as \"commit and push\" or \"thanks\").",
+    "Each numbered message below is what the owner of a software project wrote to a coding agent while a card was waiting in review. For each one decide whether the owner is correcting work the agent delivered (not a new request, not a follow-up, not chat such as \"commit and push\" or \"thanks\", not an answer to the agent's question or a choice between options it offered, and not an open-ended request that names no condition a later delivery could be checked against, such as \"check everything again\" or \"make it better\").",
     'If it is a correction, summarize it as one checkable sentence (kind "new", at most 120 characters, in the message\'s language); if it is the same thing as an entry of the list, give that entry\'s #id (kind "same"). Otherwise kind "none".',
     "",
     "## Guardrails",
@@ -578,7 +574,8 @@ export function mergePair(entries: readonly GuardrailEntry[], projectId: string,
   const active = entries.filter((e) => e.projectId === projectId && e.state === "active" && (e.kind === "guideline" || e.kind === "note"));
   const keep = resolveShortId(merge.keep, active);
   const drop = resolveShortId(merge.drop, active);
-  if (!keep || !drop || keep.id === drop.id || keep.kind !== drop.kind) return null;
+  // A pinned note is never taken out of use by a suggestion (§3.4).
+  if (!keep || !drop || keep.id === drop.id || keep.kind !== drop.kind || drop.pinned) return null;
   return { keep, drop };
 }
 const later = (a: string | undefined, b: string | undefined) => (!a ? b : !b ? a : a > b ? a : b);
@@ -638,7 +635,7 @@ export function guardrailsMaterial(input: {
   entries: readonly GuardrailEntry[];
   items: readonly CardItem[];
   projectId: string;
-  reviews: readonly { taskId: string; at: string; results: readonly { id: string; state: string; kind?: string }[] }[];
+  reviews: readonly { taskId: string; at: string; results: readonly { id: string; state: string; kind?: string; findings?: readonly string[] }[] }[];
   caught30: ReadonlyMap<string, number>;
   cardTitle: (taskId: string) => string | undefined;
 }): string {
@@ -667,6 +664,10 @@ export function guardrailsMaterial(input: {
     const failed = r.results.filter((x) => x.state === "failed").map((x) => (x.kind === "goal" ? "goal" : `#${shortId(x.id)}`));
     lines.push(`- card ${shortId(r.taskId)} ${clip(input.cardTitle(r.taskId) || "", 60)}: ${failed.length ? `failed ${failed.join(", ")}` : "passed"}`);
   }
+  // What the built-in check sent cards back for, newest first: the source of guideline suggestions.
+  const findings = [...input.reviews].reverse().flatMap((r) => r.results.flatMap((x) => (x.findings || []).map((f) => `- card ${shortId(r.taskId)}: ${clip(f, 200)}`)));
+  lines.push("", "## Review findings (why the built-in check sent cards back, newest first)");
+  lines.push(...(findings.length ? findings.slice(0, 60) : ["(none)"]));
   return lines.join("\n");
 }
 

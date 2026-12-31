@@ -159,12 +159,10 @@ describe("counters (§6.6)", () => {
 });
 
 describe("automatic retirement (§6.7, §4.5)", () => {
-  test("guidelines: two misfires in 30 days pause; 20 reviews that never caught archive unless missed lately", () => {
+  test("guidelines: two misfires in 30 days pause; one that always passes stays", () => {
     expect(retirement(guideline("g", { counts: { ...emptyCounts(), misfire: 2, misfireAt: [ago(3), ago(20)] } }), NOW)).toEqual({ state: "paused", reason: "misfired twice in 30 days" });
     expect(retirement(guideline("g", { counts: { ...emptyCounts(), misfire: 2, misfireAt: [ago(3), ago(40)] } }), NOW)).toBeNull();
-    expect(retirement(guideline("g", { counts: { ...emptyCounts(), reviews: 20 } }), NOW)).toEqual({ state: "archived", reason: "never caught anything" });
-    expect(retirement(guideline("g", { counts: { ...emptyCounts(), reviews: 20, missed: 1, lastMissedAt: ago(30) } }), NOW)).toBeNull();
-    expect(retirement(guideline("g", { counts: { ...emptyCounts(), reviews: 20, caught: 1 } }), NOW)).toBeNull();
+    expect(retirement(guideline("g", { counts: { ...emptyCounts(), reviews: 200, passes: 200 } }), NOW)).toBeNull();
     expect(retirement(guideline("g", { state: "paused", counts: { ...emptyCounts(), reviews: 25 } }), NOW)).toBeNull();
   });
   test("commands: three unavailable runs pause; an observing one with 3 reviews and a pass becomes active", () => {
@@ -312,6 +310,10 @@ describe("weekly run pieces (§7.3)", () => {
     expect(mergePair(entries, "p", { keep: "#aaaaaaaa", drop: "#eeeeeeee" })).toBeNull();
     expect(mergePair(entries, "p", { keep: "#aaaaaaaa", drop: "#aaaaaaaa" })).toBeNull();
     expect(mergePair(entries, "p", { keep: "#aaa", drop: "#bbbbbbbb" })).toBeNull();
+    // A pinned note may be kept, never dropped.
+    const notes = [g("aaaaaaaa-1", { kind: "note", noteKind: "pitfall", scope: undefined }), g("bbbbbbbb-2", { kind: "note", noteKind: "pitfall", scope: undefined, pinned: true })];
+    expect(mergePair(notes, "p", { keep: "#aaaaaaaa", drop: "#bbbbbbbb" })).toBeNull();
+    expect(mergePair(notes, "p", { keep: "#bbbbbbbb", drop: "#aaaaaaaa" })?.drop.id).toBe("aaaaaaaa-1");
   });
 
   test("a merge sums counts, keeps both sources, widens the scope and archives the dropped one as merged", () => {

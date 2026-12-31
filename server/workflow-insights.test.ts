@@ -561,8 +561,8 @@ test("the weekly run reads the Guardrails section, applies valid merges and drop
   expect(prompt).toContain("#11111111 Guideline 11111111-keep [feature, s] caught 1");
   expect(prompt).toContain("#44444444 [pitfall] Note 44444444-note");
   expect(prompt).toContain('"merges"');
-  expect(prompt).toContain("You never add guidelines or commands.");
-  // Only the AGENTS.md suggestion stays; a guideline or rule the model made up is dropped.
+  expect(prompt).toContain("You never add commands.");
+  // Only the AGENTS.md suggestion stays; a guideline without review findings behind it and a made-up rule are dropped.
   expect((await x.service.view("p")).findings.map((f) => f.target)).toEqual(["agents_md"]);
   const kept = await x.entry("11111111-keep");
   expect(kept).toMatchObject({ state: "active", counts: { reviews: 6, passes: 3, caught: 3, misfire: 1, lastCaughtAt: caught }, scope: { types: ["feature", "bugfix"], sizes: ["s", "m"] } });
@@ -583,6 +583,56 @@ test("the weekly run reads the Guardrails section, applies valid merges and drop
   expect(x.created.at(-1)!.prompt).not.toContain("# Guardrails");
 });
 
+test("a guideline is suggested from review findings on two cards and checked only after the person adds it (§7.3)", async () => {
+  const x = await withGuardrails();
+  await x.board.mutate((b) => {
+    for (const id of ["aaaaaaaa-1", "bbbbbbbb-2"]) b.tasks.find((t) => t.id === id)!.type = "bugfix";
+  });
+  const sent = (taskId: string, detail: string) => ({ id: `rv${taskId}`, taskId, at: new Date(NOW - 3_600_000).toISOString(), actor: "system", action: "review_finished", results: [{ id: "goal", state: "failed", kind: "goal", findings: [detail] }] });
+  await x.board.flow!.append([sent("aaaaaaaa-1", "No test for the fix."), sent("bbbbbbbb-2", "The fix has no regression test.")] as never, await x.board.read());
+  await x.seed([g("11111111-old", { text: "Every new string is translated" })]);
+  await x.log.append("p", records(6, 3));
+  const suggestion = (title: string, cards: string[]) => ({ target: "guideline", title, evidence: "both sent back", proposal: title, benefit: "", confidence: "high", cards });
+  x.replies.push(JSON.stringify({ findings: [suggestion("A bug fix adds a regression test", ["aaaaaaaa", "bbbbbbbb"]), suggestion("Only one card saw this", ["aaaaaaaa", "cccccccc"]), suggestion("every new string is translated", ["aaaaaaaa", "bbbbbbbb"])], noise: "", verdict: "ok" }));
+  x.service.run("p", x.paseo, true);
+  await settle(x.service);
+  expect(x.created[0]!.prompt).toContain("## Review findings");
+  expect(x.created[0]!.prompt).toContain("- card bbbbbbbb: The fix has no regression test.");
+  const view = await x.service.view("p");
+  expect(view.findings.map((f) => [f.target, f.title, f.status])).toEqual([["guideline", "A bug fix adds a regression test", "open"]]);
+  const guidelines = async () => (await x.guardrails.store.read()).entries.filter((e) => e.kind === "guideline").map((e) => e.text);
+  expect(await guidelines()).toEqual(["Every new string is translated"]);
+  const input = { projectId: "p", findingId: view.findings[0]!.id, expectedRevision: view.revision };
+  await x.service.addGuideline(input);
+  await expect(x.service.addGuideline(input)).rejects.toThrow("REVISION_CONFLICT");
+  const added = (await x.guardrails.store.read()).entries.find((e) => e.text === "A bug fix adds a regression test")!;
+  expect(added).toMatchObject({ kind: "guideline", state: "active", by: "learned", scope: { types: ["bugfix"] } });
+  expect(added.sources.map((s) => s.taskId).sort()).toEqual(["aaaaaaaa-1", "bbbbbbbb-2"]);
+  expect((await x.board.flow!.read("p")).filter((e) => e.action === "guardrail_learned").map((e) => e.guardrail)).toEqual([{ change: "guideline", kind: "guideline", id: added.id }]);
+  expect((await x.service.view("p")).findings[0]).toMatchObject({ status: "accepted" });
+});
+
+test("adding a suggestion whose guideline already exists widens it to the cards it came from (§7.3)", async () => {
+  const x = await withGuardrails();
+  await x.board.mutate((b) => {
+    for (const id of ["aaaaaaaa-1", "bbbbbbbb-2"]) b.tasks.find((t) => t.id === id)!.type = "bugfix";
+  });
+  const sent = (taskId: string) => ({ id: `rv${taskId}`, taskId, at: new Date(NOW - 3_600_000).toISOString(), actor: "system", action: "review_finished", results: [{ id: "goal", state: "failed", kind: "goal", findings: ["No test for the fix."] }] });
+  await x.board.flow!.append([sent("aaaaaaaa-1"), sent("bbbbbbbb-2")] as never, await x.board.read());
+  await x.log.append("p", records(6, 3));
+  x.replies.push(JSON.stringify({ findings: [{ target: "guideline", title: "A bug fix adds a regression test", evidence: "both", proposal: "p", benefit: "", confidence: "high", cards: ["aaaaaaaa", "bbbbbbbb"] }], noise: "", verdict: "ok" }));
+  x.service.run("p", x.paseo, true);
+  await settle(x.service);
+  const view = await x.service.view("p");
+  // Added by hand or learned earlier with a narrower scope, and archived since.
+  await x.seed([g("11111111-same", { text: "a bug fix adds a regression test", scope: { types: ["feature"], sizes: "all" }, state: "archived" })]);
+  await x.service.addGuideline({ projectId: "p", findingId: view.findings[0]!.id, expectedRevision: view.revision });
+  const entries = (await x.guardrails.store.read()).entries.filter((e) => e.kind === "guideline");
+  expect(entries).toHaveLength(1);
+  expect(entries[0]).toMatchObject({ id: "11111111-same", state: "active", scope: { types: ["feature", "bugfix"] } });
+  expect(entries[0]!.sources.map((s) => s.taskId)).toEqual(expect.arrayContaining(["aaaaaaaa-1", "bbbbbbbb-2"]));
+});
+
 test("weekly step 1: retirement over every entry, and a guideline caught 5+ times in 30 days is marked for an AGENTS.md rule", async () => {
   const x = await withGuardrails();
   const old = new Date(NOW - 100 * day).toISOString();
@@ -596,9 +646,10 @@ test("weekly step 1: retirement over every entry, and a guideline caught 5+ time
   expect(x.created[0]!.prompt).toContain("#66666666 Guideline 66666666-hot [feature, s] caught 0 · missed 0 · misfire 0 · reviews 0 · caught 5+ in 30 days");
   expect(await x.entry("77777777-stale")).toMatchObject({ state: "archived", stateReason: "unused for 90 days" });
   expect(await x.entry("88888888-pinned")).toMatchObject({ state: "active" });
-  expect(await x.entry("99999999-idle")).toMatchObject({ state: "archived", stateReason: "never caught anything" });
+  // A guideline that always passed stays.
+  expect(await x.entry("99999999-idle")).toMatchObject({ state: "active" });
   const events = (await x.board.read()).events.filter((e) => e.action === "guardrail_retired");
-  expect(events.map((e) => e.guardrail?.id).sort()).toEqual(["77777777-stale", "99999999-idle"]);
+  expect(events.map((e) => e.guardrail?.id).sort()).toEqual(["77777777-stale"]);
 });
 
 test("weekly re-detect: a whitelisted script agents ran on 3 cards in 30 days joins as observing; 2 cards or Auto review off adds none; a missing script pauses (§4.5)", async () => {

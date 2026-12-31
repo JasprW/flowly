@@ -279,6 +279,8 @@ test("P3: the conversation the built-in check reads drops rework messages and in
   const big = conversationForReview(Array.from({ length: 12 }, (_, i) => ({ at: `t${String(i).padStart(2, "0")}`, text: String(i % 10).repeat(1500) })));
   expect(big.join("").length).toBeLessThanOrEqual(12_000);
   expect(big.at(-1)).toBe("1".repeat(1500));
+  // What was said after the previous review is marked as new (§3.6).
+  expect(conversationForReview(msgs, "2026-10-28T02:00:00Z")).toEqual(["First request", { text: "Later message", fresh: true }]);
 });
 
 test("severity: only blocker and major fails decide; a minor one is shown, counted as passed on the strip and left out of rework (§3.6)", () => {

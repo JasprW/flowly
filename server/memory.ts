@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import type { PaseoApi } from "@getpaseo/client";
 import { lastingPaseo } from "./host-paseo";
 import type { LocaleCode } from "../shared/i18n";
+import { machineMessage } from "../shared/machine-message";
 import type { Board, Project, Task } from "../shared/model";
 import { SUMMARIZER_LABELS, readOnlyConfig, summaryModelsOf, type SummarySettings } from "../shared/summary";
 import {
@@ -328,7 +329,8 @@ export class MemoryService {
   }
   /** `min`: the shortest message kept; clues keep the 15-character rule (§4.0). */
   private openingClue(identity: { agentId: string }, timeline: readonly TurnItem[], board: Board, taskId: string, min?: number) {
-    const first = timeline.find((i) => i.type === "user_message" && typeof i.text === "string");
+    // The rework message and the provider's injections are not the user's words (GUARDRAILS-SPEC §4.1).
+    const first = timeline.find((i) => i.type === "user_message" && typeof i.text === "string" && !machineMessage(i.text));
     // A Codex answers message read as answers is not also a message; one that cannot be split stays the user's message.
     return first && !(String(first.text).trimStart().startsWith(CODEX_ANSWERS_PREFIX) && questionAnswers([first]).length) ? this.messageClue(identity, String(first.text), board, taskId, min) : null;
   }

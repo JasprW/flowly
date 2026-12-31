@@ -1,4 +1,5 @@
 import { enabledStatuses, laneEnabled } from "./lanes";
+import { machineMessage, reworkMark } from "./machine-message";
 import {
   isWorkStatus,
   legacyStatus,
@@ -35,7 +36,7 @@ export const defaultAutoReview: ReviewConfig = { enabled: false, maxRounds: 2 };
 export const GOAL_ID = "goal";
 export const GOAL_NAME = "Does what you asked";
 export const goalPrompt =
-  "The change does what the user asked for this card: its title and description, and what the user said in the card's conversation. A later instruction replaces an earlier one; something the user said to leave for later is not missing. Judge na when the request is too vague to judge. The acceptance list is the agent's own claim: read it as context, not as proof.";
+  "The change does what the user asked for this card: its title and description, and what the user said in the card's conversation. A later instruction replaces an earlier one; something the user said to leave for later is not missing. When the user split the work into stages (a plan first, then the implementation), judge only the stage delivered now. Judge na when the request is too vague to judge. The acceptance list is the agent's own claim: read it as context, not as proof.";
 
 export function autoReviewOf(project: Pick<Project, "autoReview"> | null | undefined): ReviewConfig {
   const stored = project?.autoReview;
@@ -251,9 +252,21 @@ export function reviewVerdict(items: readonly Pick<ReviewItem, "gating" | "state
   return "passed";
 }
 
+/**
+ * An item's findings, weightiest first, each as the item would read with that finding alone (§3.6): a check can fail for
+ * several separate things in one round.
+ */
+export function findingsOf(item: ReviewItem): ReviewItem[] {
+  if (!item.also?.length) return [item];
+  const { also, ...head } = item;
+  const { severity: _severity, detail: _detail, file: _file, line: _line, quote: _quote, reason: _reason, ...base } = head;
+  return [head, ...also.map((f) => ({ ...base, ...f }))];
+}
+
 /** What a Needs you review asks the person to do (§9.4): each decisive needs_user item's "name: detail", at most 500 characters. */
 export function needsUserReason(items: readonly ReviewItem[]): string {
   const text = items
+    .flatMap(findingsOf)
     .filter((i) => i.state === "needs_user" && decisive(i))
     .map((i) => `${i.kind === "goal" ? GOAL_NAME : i.name}: ${(i.detail || "").replace(/\s+/g, " ").trim()}`)
     .join("; ");
@@ -417,6 +430,7 @@ export function failureLine(item: ReviewItem, words: ReadonlyMap<string, string>
  * detail with its file, or how a command ended. At most 600 characters.
  */
 export function findingText(item: ReviewItem): string {
+  const one = (i: ReviewItem) => `${i.detail || i.reason || "not met"}${i.file ? ` (${i.file}${i.line ? `:${i.line}` : ""})` : ""}`;
   const text =
     item.kind === "command"
       ? item.timedOut
@@ -424,7 +438,7 @@ export function findingText(item: ReviewItem): string {
         : item.exitCode === null || item.exitCode === undefined
           ? "did not finish"
           : `exited ${item.exitCode}`
-      : `${item.detail || item.reason || "not met"}${item.file ? ` (${item.file}${item.line ? `:${item.line}` : ""})` : ""}`;
+      : findingsOf(item).map(one).join(" / ");
   return text.length > 600 ? `${text.slice(0, 599)}…` : text;
 }
 
@@ -437,7 +451,7 @@ export const failureSummary = (review: Pick<Review, "items">) =>
  * a guideline or card item, by item id. Agent-facing English.
  */
 export function reworkMessage(review: Review, words: ReadonlyMap<string, string> = new Map()): string {
-  const lines = [`[Flowly auto review · rework ${review.round}/${review.maxRounds}]`];
+  const lines = [`${reworkMark} · rework ${review.round}/${review.maxRounds}]`];
   const commands = review.items.filter((i) => i.kind === "command" && i.gating);
   const judged = review.items.filter((i) => i.kind !== "command");
   if (commands.length) {
@@ -448,9 +462,9 @@ export function reworkMessage(review: Review, words: ReadonlyMap<string, string>
     }
   }
   if (judged.length && judged.every((i) => i.state === "skipped" || i.state === "disputed")) lines.push("Review: skipped (a command failed)");
-  else for (const i of judged.filter((x) => x.state === "failed" && decisive(x))) lines.push(failureLine(i, words));
+  else for (const i of judged.flatMap(findingsOf).filter((x) => x.state === "failed" && decisive(x))) lines.push(failureLine(i, words));
   // What only the user can do (§3.6): the agent must not work around it.
-  const asks = judged.filter((x) => x.state === "needs_user" && decisive(x));
+  const asks = judged.flatMap(findingsOf).filter((x) => x.state === "needs_user" && decisive(x));
   if (asks.length) {
     lines.push("Needs the user (do not work around these; mention them in your delivery note):");
     for (const i of asks) lines.push(failureLine(i, words));
@@ -474,6 +488,7 @@ export function reviewContext(review: Review | undefined) {
       gating: i.gating,
       state: i.state,
       ...(i.severity ? { severity: i.severity } : {}),
+      ...(i.also?.length ? { also: i.also.map((f) => ({ ...f })) } : {}),
       ...(i.argv ? { command: i.argv.join(" ") } : {}),
       ...(i.exitCode !== undefined ? { exitCode: i.exitCode } : {}),
       ...(i.timedOut ? { timedOut: true } : {}),
@@ -523,32 +538,40 @@ export const joinCommand = (argv: readonly string[]) => argv.map((a) => (/\s/.te
 
 /** The user's messages the built-in check reads (§4.2): newest 30, at most 12 000 characters, each at most 1 500. */
 export const conversationLimits = { perSession: 200, messages: 30, total: 12_000, each: 1_500 } as const;
-const reworkMark = "[Flowly auto review";
-// Provider injections, and messages one agent sends another (their full report, not the user's request).
-const injectedMessage = /^(<task-notification|<system-reminder|<command-|<local-command|<paseo-system)/;
 /**
  * One thing the user said: a message, or an answer given in a question tool with the agent's question kept apart (§4.2,
  * E2). `unsure`: the answer's text may also hold the agent's later questions.
  */
-export type ConversationEntry = string | { ask: string; answer: string; unsure?: true };
+export type ConversationEntry = string | { text: string; fresh: true } | { ask: string; answer: string; unsure?: true; fresh?: true };
 const clipText = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
 /** The user's own words in an entry, the only part a quote may come from: for a question-tool answer the whole answer, never the question (B1, E2); nothing when the answer is unsure. */
-export const userWords = (entry: ConversationEntry) => (typeof entry === "string" ? entry : entry.unsure ? undefined : entry.answer);
+export const userWords = (entry: ConversationEntry) => (typeof entry === "string" ? entry : "text" in entry ? entry.text : entry.unsure ? undefined : entry.answer);
+/** Whether the user said it after the card's previous review (§3.6). */
+export const isFresh = (entry: ConversationEntry) => typeof entry !== "string" && !!entry.fresh;
+/** How the review session tells those entries apart. */
+export const freshMark = "(new since the previous review)";
 /** An entry as the review session reads it. */
-export const conversationLine = (entry: ConversationEntry) =>
-  typeof entry === "string"
-    ? entry
-    : `Answered the agent's question${entry.unsure ? " (the text after → may also hold the agent's later questions; context only, do not quote it)" : ""}: "${entry.ask}" → ${entry.answer}`;
-/** The card's user messages and question-tool answers across its sessions, oldest first, without rework messages and injections. */
-export function conversationForReview(messages: readonly { at: string; text: string; ask?: string; unsure?: true }[]): ConversationEntry[] {
+export const conversationLine = (entry: ConversationEntry): string => {
+  if (typeof entry === "string") return entry;
+  const mark = entry.fresh ? `${freshMark} ` : "";
+  if ("text" in entry) return `${mark}${entry.text}`;
+  return `${mark}Answered the agent's question${entry.unsure ? " (the text after → may also hold the agent's later questions; context only, do not quote it)" : ""}: "${entry.ask}" → ${entry.answer}`;
+};
+/**
+ * The card's user messages and question-tool answers across its sessions, oldest first, without rework messages and
+ * injections. What was said after `since` (the previous review) is marked as new.
+ */
+export function conversationForReview(messages: readonly { at: string; text: string; ask?: string; unsure?: true }[], since?: string): ConversationEntry[] {
   const kept = messages
     .map((m) => ({ at: m.at, text: m.text.trim(), ask: m.ask?.replace(/\s+/g, " ").trim(), unsure: m.unsure }))
-    .filter((m) => m.text && (m.ask !== undefined || (!m.text.startsWith(reworkMark) && !injectedMessage.test(m.text))))
+    .filter((m) => m.text && (m.ask !== undefined || !machineMessage(m.text)))
     .sort((a, b) => a.at.localeCompare(b.at))
     .slice(-conversationLimits.messages)
     .map((m): ConversationEntry => {
       const text = clipText(m.text, conversationLimits.each);
-      return m.ask === undefined ? text : { ask: clipText(m.ask, 500), answer: text, ...(m.unsure ? { unsure: true as const } : {}) };
+      const fresh = !!since && m.at > since ? ({ fresh: true } as const) : null;
+      if (m.ask === undefined) return fresh ? { text, ...fresh } : text;
+      return { ask: clipText(m.ask, 500), answer: text, ...(m.unsure ? { unsure: true as const } : {}), ...fresh };
     });
   // Keep the newest within the total; the earliest go first.
   let total = 0;

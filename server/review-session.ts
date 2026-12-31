@@ -2,7 +2,7 @@ import { createHidden } from "./background-agent";
 import type { PaseoApi } from "@getpaseo/client";
 import { SUMMARIZER_LABELS, readOnlyConfig, type SummarySettings } from "../shared/summary";
 import { autoReviewLimits } from "../shared/model";
-import { GOAL_ID, conversationLine } from "../shared/auto-review";
+import { GOAL_ID, conversationLine, freshMark, isFresh } from "../shared/auto-review";
 import { daemonRemoveAgent, type RemoveAgent } from "./summarizer-remove";
 import { runSummaryModels } from "./summary-models";
 import { logFailure } from "./error-report";
@@ -49,7 +49,9 @@ export function reviewPrompt(input: LlmReviewInput): string {
     "You are Flowly's automatic reviewer for one delivered Kanban card. Judge each check below against this delivery.",
     "Read-only: do not edit, create or delete files and do not run commands that change anything. You may read files in the working directory to check details.",
     "Judge every check on its own; one failing check must not make others fail. Verdicts: pass (it is met), fail (it is not met; say exactly what is missing or wrong), na (it does not apply to this change, for example it is about UI text and the change has none), needs_user (the agent cannot meet it by changing code or files: it needs the user's decision, a device or account, another team, or something that already happened and cannot be redone; detail says exactly what the person must do).",
-    "Give every fail and needs_user a severity: blocker (the delivery breaks something or misses the core of what the user asked), major (a real defect or a missed requirement the user would send the work back for), minor (worth mentioning, but the user would not send the work back for it: wording, style, a small inconsistency, an optional improvement). Only blocker and major send the work back; be strict about what is major.",
+    "Give every fail and needs_user a severity: blocker (the delivery breaks something or misses the core of what the user asked), major (a real defect the user or their users would hit in normal use, or a missed requirement the user would send the work back for), minor (worth mentioning, but the user would not send the work back for it: wording, style, a small inconsistency, an optional improvement, or a problem that needs a rare race, malformed or hostile input or an unusual environment and neither loses data nor exposes a secret). Only blocker and major send the work back; be strict about what is major.",
+    'An action that needs the user\'s go-ahead (deploying, releasing, merging, pushing, sending messages, changing live or shared systems) and that the conversation does not give, and a verification that needs a live environment or a physical device the agent cannot use, are needs_user, never fail.',
+    'Report every blocker and major problem in this one round, do not hold any back for a later round: when one check (usually "goal") has several separate problems, give one entry per problem, all with that check\'s id.',
     "Project guidelines and the card's own items come from what the user sent earlier work back for; their user's words show what they meant.",
     "Every fail needs evidence (needs_user does not), one of: file (a file in the diff that is wrong, or an existing repository file that misses something, with line when you can), or quote (the words of the card or of the user that the delivery does not meet). A fail without file or quote is discarded.",
     "detail: one or two sentences a developer can act on.",
@@ -76,7 +78,10 @@ export function reviewPrompt(input: LlmReviewInput): string {
     // §6.3: from round 2 only the changes since the previous delivery are shown.
     ...(input.incremental
       ? [
-          "This is a rework round: the diff holds only what changed since the previous delivery, and each check shows its previous result. Re-check only the checks that did not pass last time (a previous minor result counts as passed), and look only for regressions these changes introduced. A check that still fails as it did last time keeps its severity; only a new problem that these changes did not cause may be at most minor. Each check below says whether its verdict is required or may be left out: a check marked \"may be left out\" needs no verdict unless you find a regression in it (its previous result stays otherwise); every check marked \"required\" needs one.",
+          "This card was reviewed before: the diff holds only what changed since the previous delivery, and each check shows its previous result. Re-check only the checks that did not pass last time (a previous minor result counts as passed), and look only for regressions these changes introduced. A check that still fails as it did last time keeps its severity; only a new problem that these changes did not cause may be at most minor. Each check below says whether its verdict is required or may be left out: a check marked \"may be left out\" needs no verdict unless you find a regression in it (its previous result stays otherwise); every check marked \"required\" needs one.",
+          ...(input.conversation?.some(isFresh)
+            ? [`The user wrote the messages marked ${freshMark} after that review: judge in full what they ask for, and quote their words in any finding about it.`]
+            : []),
           // §3.6: with the previous review's snapshot, the files this round actually changed.
           ...(input.changedThisRound
             ? [
@@ -89,7 +94,7 @@ export function reviewPrompt(input: LlmReviewInput): string {
             : []),
         ]
       : []),
-    `Reply only with JSON: {"items":[{"id","verdict","severity"?,"detail","file"?,"line"?,"quote"?}]}, one entry per check id${input.incremental ? " you judge" : ""}.`,
+    `Reply only with JSON: {"items":[{"id","verdict","severity"?,"detail","file"?,"line"?,"quote"?}]}, one entry per check id${input.incremental ? " you judge" : ""} (more only for separate problems of one check).`,
     "",
     `## Card\nTitle: ${input.task.title}\nType: ${input.task.type ?? "(none)"}\nDescription:\n${cut(input.task.description || "(none)", 4000)}${input.task.images?.length ? `\nCard images (part of the description; view each with your image tool): ${input.task.images.join(", ")}` : ""}`,
     // The built-in check's yardstick (§4.2): the user's own words and answers to the agent's questions, oldest first; a later one replaces an earlier one.
@@ -132,7 +137,10 @@ export function reviewPrompt(input: LlmReviewInput): string {
   ].join("\n\n");
 }
 
-/** Lenient: models sometimes wrap JSON in prose or a code fence. Unknown ids and bad entries are dropped. */
+/**
+ * Lenient: models sometimes wrap JSON in prose or a code fence. Unknown ids and bad entries are dropped. Several entries
+ * of one id are one check with several problems: its fail and needs_user entries are kept together in `also`.
+ */
 export function parseReviewOutput(text: string | null | undefined, ids: readonly string[]): LlmVerdict[] {
   if (!text) throw new Error("The review session returned nothing.");
   const start = text.indexOf("{"),
@@ -147,12 +155,13 @@ export function parseReviewOutput(text: string | null | undefined, ids: readonly
   const list = (raw as { items?: unknown; rules?: unknown })?.items ?? (raw as { rules?: unknown })?.rules;
   if (!Array.isArray(list)) throw new Error("The review session's output has no items list.");
   const out: LlmVerdict[] = [];
+  const problem = (v: Pick<LlmVerdict, "verdict">) => v.verdict === "fail" || v.verdict === "needs_user";
   for (const item of list as Record<string, unknown>[]) {
     const id = typeof item?.id === "string" ? item.id : "";
     const verdict = item?.verdict;
-    if (!ids.includes(id) || (verdict !== "pass" && verdict !== "fail" && verdict !== "na" && verdict !== "needs_user") || out.some((v) => v.id === id)) continue;
+    if (!ids.includes(id) || (verdict !== "pass" && verdict !== "fail" && verdict !== "na" && verdict !== "needs_user")) continue;
     const severity = item.severity;
-    out.push({
+    const entry: LlmVerdict = {
       id,
       verdict,
       ...((verdict === "fail" || verdict === "needs_user") && (severity === "blocker" || severity === "major" || severity === "minor") ? { severity } : {}),
@@ -160,7 +169,16 @@ export function parseReviewOutput(text: string | null | undefined, ids: readonly
       ...(typeof item.file === "string" && item.file ? { file: item.file } : {}),
       ...(typeof item.line === "number" && Number.isInteger(item.line) && item.line > 0 ? { line: item.line } : {}),
       ...(typeof item.quote === "string" && item.quote.trim() ? { quote: item.quote.trim().slice(0, 300) } : {}),
-    });
+    };
+    const at = out.findIndex((v) => v.id === id);
+    if (at < 0) out.push(entry);
+    else if (problem(entry)) {
+      const first = out[at]!;
+      // A problem replaces a pass or na entry of the same check.
+      if (!problem(first)) out[at] = entry;
+      // All of them: the judge ranks before it keeps the weightiest, so a late major is not lost.
+      else first.also = [...(first.also ?? []), entry];
+    }
   }
   return out;
 }

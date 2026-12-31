@@ -115,6 +115,8 @@ export default function contribute(host: PluginServerContext) {
   let memoryRunning: () => readonly string[] = () => [];
   const guardrails = new GuardrailsService(store, undefined, undefined, () => memoryRunning());
   void guardrails.store.migrate(async () => (await store.read()).projects).catch((e) => logFailure("Flowly guardrails migration failed:", e));
+  // Queued behind the migration: what was learned from rework messages before §4.1 told them apart.
+  void guardrails.store.dropMachineRecords().catch((e) => logFailure("Flowly machine records not dropped:", e));
   // The Next moves card in Paseo's own timeline (NATIVE-SESSION-SPEC §6.1).
   const nextRows = new NextMoveRows(store);
   // The language of everything AI writes (AI-LANGUAGE-SPEC §3); unreadable settings fall back along the chain.
@@ -203,6 +205,7 @@ export default function contribute(host: PluginServerContext) {
   server.handle(rpc.runWorkflowInsights, (input, { paseo }) => workflow.run(input.projectId, paseo, true));
   server.handle(rpc.setWorkflowFinding, (input) => workflow.setStatus(input));
   server.handle(rpc.installSkill, (input) => workflow.installSkill(input));
+  server.handle(rpc.addGuidelineSuggestion, (input) => workflow.addGuideline(input));
   server.handle(rpc.workflowInsightsOverview, () => workflow.overview());
   server.handle(rpc.purgeWorkflowCommands, async () => ({ deletedProjects: await workflow.purge() }));
   const service = new BoardService(store);
@@ -317,6 +320,8 @@ export default function contribute(host: PluginServerContext) {
   memory.onRunningChange = () => boardFeed.notify();
   // Learning from rework turns rides on the card summary (GUARDRAILS-SPEC §4.2).
   summaries.guardrails = { section: (taskId) => guardrails.section(taskId), learn: (input) => guardrails.learn(input) };
+  // The weekly run's guardrail upkeep and guideline suggestions (GUARDRAILS-SPEC §7.3).
+  workflow.guardrails = guardrails;
   // Skill material: card summaries and project memory (INSIGHTS-REDESIGN-SPEC §3.2).
   workflow.skillSources = {
     summaries: async () => (await summaries.store.read()).entries,
@@ -580,7 +585,7 @@ export default function contribute(host: PluginServerContext) {
       return !!agent && !agent.archivedAt && agent.workspaceId === task.workspaceId;
     },
     send: (message, api) => composer.push(message, api),
-    conversation: (task, api) => readConversation(task, api, (agentId) => asyncQuestions.session(agentId), (agentId, callId) => claudeQuestions.answers(agentId, callId)),
+    conversation: (task, api, since, onUnread) => readConversation(task, api, (agentId) => asyncQuestions.session(agentId), (agentId, callId) => claudeQuestions.answers(agentId, callId), since, onUnread),
     guardrails,
     // A temporary session judges the built-in check, guidelines and card items, hard-deleted after like the summarizer.
     llm: llmReviewer({
@@ -775,7 +780,7 @@ export default function contribute(host: PluginServerContext) {
       // events and none of those steps changes it, so the card waits for nothing. Never blocks the hook.
       if (event.outcome.kind === "completed") void nextRows.turnEnded(identity, paseo);
       // The hook's timeline is always empty; read alongside the settings and model lookups below.
-      const turn = turnTimeline(paseo, event.agent.id);
+      const turn = turnTimeline(paseo, event.agent.id, event.turnId);
       const auto = await autoStatusOn();
       // Agent habits (WORKFLOW-INSIGHTS-SPEC §12.4): the model this turn ran on, and whether the user's message took one of the suggestions that were open.
       const model = await sessionModel(paseo, event.agent);
