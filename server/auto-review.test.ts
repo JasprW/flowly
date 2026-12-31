@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { setHostPaseo } from "./host-paseo";
 import { callScope } from "./agent-fixture";
 import { existsSync } from "node:fs";
@@ -1144,6 +1144,43 @@ test("a conversation read only in part after a person stepped in does not demote
   await x.deliver("development");
   expect(inputs[1]!.checks).toMatchObject([{ id: "goal", verdict: "required" }]);
   expect((await card(x)).review!.items.find((i) => i.id === "goal")).toMatchObject({ state: "failed", severity: "major" });
+});
+
+test("what was said before a long turn pushed it out of the tail is still read and marked new (§3.7)", async () => {
+  const at = (minute: number) => `2026-12-31T00:${String(minute).padStart(2, "0")}:00.000Z`;
+  const said = (minute: number, text: string) => ({ timestamp: at(minute), item: { type: "user_message", text } });
+  const work = (minute: number) => ({ timestamp: at(minute), item: { type: "assistant_message", text: "working" } });
+  const pages: Record<string, unknown>[] = [
+    { epoch: "e", hasOlder: true, startCursor: { epoch: "e", seq: 30 }, entries: [work(30), work(31)] },
+    { epoch: "e", hasOlder: true, startCursor: { epoch: "e", seq: 20 }, entries: [said(20, "Also remember the name."), work(21)] },
+    { epoch: "e", hasOlder: true, startCursor: { epoch: "e", seq: 1 }, entries: [said(1, "Add a login button."), work(2)] },
+  ];
+  let reads = 0;
+  let broken = false;
+  const paseo = {
+    agents: {
+      list: async () => ({ entries: [{ agent: { id: "a1", workspaceId: "w" } }], pageInfo: {} }),
+      ref: () => ({ timeline: { refetch: async () => (broken && reads === 1 ? null : pages[reads++]) } }),
+    },
+  } as unknown as Parameters<typeof readConversation>[1];
+  const unread = vi.fn();
+  const read = () => ((reads = 0), readConversation({ workspaceId: "w" }, paseo, undefined, undefined, at(10), unread));
+  expect(await read()).toEqual(["Add a login button.", { text: "Also remember the name.", fresh: true }]);
+  // It stops at the page that reaches the previous review.
+  expect(reads).toBe(3);
+  expect(unread).not.toHaveBeenCalled();
+  broken = true;
+  await read();
+  expect(unread).toHaveBeenCalled();
+});
+
+test("a blocker that needs the user outranks major ones and survives the limit on a check's findings (§3.6)", async () => {
+  const need = (severity: "major" | "blocker", detail: string): LlmVerdict => ({ id: "goal", verdict: "needs_user", severity, detail });
+  const x = await setup({
+    llm: async () => ({ model: "m", verdicts: [{ ...need("major", "ask 0"), also: [...[1, 2, 3, 4, 5, 6].map((n) => need("major", `ask ${n}`)), need("blocker", "Delete the live table.")] }] }),
+  });
+  await x.deliver("development");
+  expect((await card(x)).review!.items.find((i) => i.id === "goal")).toMatchObject({ state: "needs_user", severity: "blocker", detail: "Delete the live table." });
 });
 
 test("a guideline edited since the previous review is judged again instead of keeping its pass (§3.7)", async () => {

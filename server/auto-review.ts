@@ -478,8 +478,9 @@ export function repoPath(directory: string, file: string): string | null {
 
 /**
  * What the user said in the card's sessions (§4.2): their messages and their answers in a question tool (as
- * "question → answer", E2), from the projected tail of each session in its workspace, Flowly's own temporary sessions
- * left out. null when Paseo could not list them; one unreadable session is skipped.
+ * "question → answer", E2), from the projected tail of each session in its workspace (further back when the tail does not
+ * reach `since`), Flowly's own temporary sessions left out. null when Paseo could not list them; one unreadable session
+ * is skipped.
  */
 export async function readConversation(
   task: Pick<Task, "workspaceId">,
@@ -500,8 +501,15 @@ export async function readConversation(
   const messages: { at: string; text: string; ask?: string; unsure?: true }[] = [];
   for (const id of ids) {
     const handle = paseo.agents.ref(id);
-    const res = await handle.timeline.refetch({ direction: "tail", limit: conversationLimits.perSession, projection: "projected" }).catch(() => null);
+    let res = await handle.timeline.refetch({ direction: "tail", limit: conversationLimits.perSession, projection: "projected" }).catch(() => null);
     if (!res) onUnread?.();
+    // A long turn can push what was said since the previous review out of the tail: read back until it is covered.
+    const covers = (page: unknown[]) => (page as TimelineEntry[]).some((e) => !!e.timestamp && e.timestamp <= since!);
+    if (since && res && res.hasOlder !== false && !covers(res.entries || [])) {
+      const back = await olderEntries(handle, res as TimelinePage, covers);
+      if (!back) onUnread?.();
+      else res = { ...res, entries: [...back.entries, ...(res.entries || [])], hasOlder: back.hasOlder, startCursor: back.startCursor, retirements: [...back.retirements, ...((res as TimelinePage).retirements ?? [])] } as typeof res;
+    }
     const entries = ((res?.entries || []) as TimelineEntry[]).filter((e) => e.item);
     const asked = questions(id);
     // Pairing a Codex answers message needs every question call of the session; read back to its start only then.
@@ -563,8 +571,15 @@ function rewoundSince(entry: TimelineEntry, retirements: readonly TimelineRetire
   return retirements.some((r) => entry.seqStart === undefined || r.seq > entry.seqStart);
 }
 
-/** The session's entries and rewinds before `first`, back to its start; null when the start is out of reach or the timeline changed. */
-async function olderEntries(handle: { timeline: { refetch: (options: never) => Promise<unknown> } }, first: TimelinePage): Promise<{ entries: TimelineEntry[]; retirements: TimelineRetirement[] } | null> {
+/**
+ * The session's entries and rewinds before `first`, back to its start or to the first page `enough` accepts; null when
+ * that is out of reach or the timeline changed.
+ */
+async function olderEntries(
+  handle: { timeline: { refetch: (options: never) => Promise<unknown> } },
+  first: TimelinePage,
+  enough: (page: unknown[]) => boolean = () => false,
+): Promise<{ entries: TimelineEntry[]; retirements: TimelineRetirement[]; hasOlder: boolean; startCursor: TimelinePage["startCursor"] } | null> {
   let out: TimelineEntry[] = [];
   const retirements: TimelineRetirement[] = [];
   let last = first;
@@ -580,8 +595,9 @@ async function olderEntries(handle: { timeline: { refetch: (options: never) => P
     out = [...(next.entries as TimelineEntry[]).filter((e) => e.item), ...out];
     retirements.push(...(next.retirements ?? []));
     last = next;
+    if (enough(next.entries)) break;
   }
-  return { entries: out, retirements };
+  return { entries: out, retirements, hasOlder: last.hasOlder, startCursor: last.startCursor };
 }
 
 /**
@@ -1548,8 +1564,12 @@ export class AutoReviewService {
             return { v: f, state, severity, why };
           };
           // The weightiest problem speaks for the check; the others are listed with it.
-          const rank = (x: ReturnType<typeof assess>) =>
-            x.state === "passed" ? 6 : x.state === "na" ? 7 : (x.severity === "minor" ? 3 : 0) + (x.state === "needs_user" ? 2 : x.severity === "blocker" ? 0 : 1);
+          const rank = (x: ReturnType<typeof assess>) => {
+            if (x.state === "passed") return 6;
+            if (x.state === "na") return 7;
+            if (x.severity === "minor") return x.state === "needs_user" ? 5 : 4;
+            return (x.state === "needs_user" ? 2 : 0) + (x.severity === "blocker" ? 0 : 1);
+          };
           const [head, ...rest] = [v, ...(v.also ?? []).map(withPath)].map(assess).sort((x, y) => rank(x) - rank(y));
           const also = rest
             .flatMap(({ v: f, state, severity }) =>
