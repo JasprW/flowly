@@ -396,11 +396,11 @@ export function carries(previous: Pick<NonNullable<Task["review"]>, "state" | "f
 }
 /**
  * Round ≥ 2 (§3.6): a check the reviewer may leave out, its previous result staying: one that passed before, or was
- * only minor in a file this round did not change; never one under dispute (§6.3 step 2, E1).
+ * only minor with none of its findings in a file this round changed; never one under dispute (§6.3 step 2, E1).
  */
-export function mayOmit(prior: Pick<ReviewItem, "state" | "severity" | "file"> | undefined, disputed: boolean, changedNow: ReadonlySet<string>): boolean {
+export function mayOmit(prior: Pick<ReviewItem, "state" | "severity" | "file" | "also"> | undefined, disputed: boolean, changedNow: ReadonlySet<string>): boolean {
   if (!prior || disputed) return false;
-  return itemPassed(prior) || (minorResult(prior) && !(prior.file && changedNow.has(prior.file)));
+  return itemPassed(prior) || (minorResult(prior) && ![prior, ...(prior.also ?? [])].some((f) => !!f.file && changedNow.has(f.file)));
 }
 /** A minor fail or needs_user: shown, but it never decided the review (§3.6). */
 const minorResult = (i: Pick<ReviewItem, "state" | "severity">) => (i.state === "failed" || i.state === "needs_user") && isMinor(i);

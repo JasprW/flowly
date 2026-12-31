@@ -2653,6 +2653,8 @@ test("which rework checks may be left out: passed or minor in an untouched file;
   expect(mayOmit({ state: "needs_user", severity: "minor" }, false, changed)).toBe(true);
   // Affected: its file changed this round.
   expect(mayOmit({ state: "failed", severity: "minor", file: "src/b.ts" }, false, changed)).toBe(false);
+  // Any of the check's findings in a changed file, not just the first.
+  expect(mayOmit({ state: "failed", severity: "minor", file: "src/a.ts", also: [{ state: "failed", severity: "minor", detail: "nit", file: "src/b.ts" }] }, false, changed)).toBe(false);
   // Did not pass last time, or decided: it must be judged.
   expect(mayOmit({ state: "failed", severity: "major", file: "src/a.ts" }, false, changed)).toBe(false);
   expect(mayOmit({ state: "unavailable" }, false, changed)).toBe(false);
