@@ -82,7 +82,7 @@ export const InsightsPage = memo(function InsightsPage({
                 <DayPanel projectId={project.id} day={day} today={data.today} activity={data.activity} active={active} titleOf={titleOf} onOpenTask={onOpenTask} onSelect={select} />
               </Section>
               <Skills projectId={project.id} view={workflow.data} error={workflow.error} titleOf={titleOf} onOpenTask={onOpenTask} onOpenSettings={onOpenSettings} />
-              <OtherSuggestions projectId={project.id} view={workflow.data} titleOf={titleOf} onOpenTask={onOpenTask} onCreate={onCreateFromFinding} />
+              <OtherSuggestions projectId={project.id} view={workflow.data} titleOf={titleOf} onOpenTask={onOpenTask} onCreate={onCreateFromFinding} guardrails={!!onOpenGuardrails} />
               <WorkflowNumbers projectId={project.id} flow={data.workflow} active={active} />
               {!!data.habits && (
                 <Section title={t("Agent habits")} detail={[t("Last 7 days"), habitsSummary(data.habits)].filter(Boolean).join(" · ")}>
@@ -664,7 +664,7 @@ function SkillRow({
 const FOLDED_TITLE_WIDTH = 150;
 
 /** Workflow insights other than skills, folded (§2.4): scripts, worktree setup, repo tools, AGENTS.md. */
-function OtherSuggestions({ projectId, view, titleOf, onOpenTask, onCreate }: { projectId: string; view: WorkflowView | undefined; titleOf(id: string): string; onOpenTask(id: string): void; onCreate(finding: Finding): void }) {
+function OtherSuggestions({ projectId, view, titleOf, onOpenTask, onCreate, guardrails }: { projectId: string; view: WorkflowView | undefined; titleOf(id: string): string; onOpenTask(id: string): void; onCreate(finding: Finding): void; guardrails: boolean }) {
   const setStatus = useRpc(rpc.setWorkflowFinding);
   const client = useQueryClient();
   const addGuideline = useRpc(rpc.addGuidelineSuggestion);
@@ -689,7 +689,7 @@ function OtherSuggestions({ projectId, view, titleOf, onOpenTask, onCreate }: { 
     await client.invalidateQueries({ queryKey: ["flowly", "workflow-insights", projectId] });
   };
   const openCount = active.filter((f) => f.status === "open").length;
-  const open = toggled ?? active.some((f) => f.target === "guideline" && f.status === "open");
+  const open = toggled ?? (guardrails && active.some((f) => f.target === "guideline" && f.status === "open"));
   const add = async (finding: Finding) => {
     setFailed("");
     try {
@@ -706,7 +706,7 @@ function OtherSuggestions({ projectId, view, titleOf, onOpenTask, onCreate }: { 
         {active.length > 0 && (
           <Panel>
             {active.map((f, i) => (
-              <FindingRow key={f.id} first={i === 0} finding={f} titleOf={titleOf} onOpenTask={onOpenTask} {...(f.target === "guideline" ? { onAdd: () => void add(f) } : { onCreate: () => onCreate(f) })} onDismiss={() => void change(f, "dismissed")} />
+              <FindingRow key={f.id} first={i === 0} finding={f} titleOf={titleOf} onOpenTask={onOpenTask} {...(f.target !== "guideline" ? { onCreate: () => onCreate(f) } : guardrails ? { onAdd: () => void add(f) } : {})} onDismiss={() => void change(f, "dismissed")} />
             ))}
           </Panel>
         )}

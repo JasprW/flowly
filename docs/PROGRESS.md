@@ -15,8 +15,9 @@
 - Found on the way: `workflow.guardrails` was never assigned in `index.server.ts`, so the weekly guardrail upkeep (command re-detection, retirement, catch-up, material, merges) had run only in tests. It is wired now.
 - Changed assertions: the two that expected a never-caught guideline to be archived (`shared/guardrails.test.ts`, `server/workflow-insights.test.ts`), the weekly prompt line "You never add guidelines or commands." and the rework prompt line in `server/review-session.test.ts`.
 - Telemetry: no new heartbeat field; confirmed suggestions count in `c_guardrails`. Onboarding: tip `guideline-suggestion`, tour line, README.
-- Checks: `npm run typecheck` exit 0; `npm test` exit 0, 1783 passed, 6 skipped (185 files passed, 1 skipped).
-- UNRUN: replaying the report's misjudged cases with a real reviewer (the original diffs are gone); the installed plugin, desktop, compact and phone UI; independent verification session.
+- PR #153 review (10 findings, all fixed): a design delivery's pass no longer carries into the implementation delivery; words said while a review ran count as new; a partly read conversation is treated as unread; an edited guideline or card item is judged again (`items[].def`); adding a suggestion whose guideline exists widens it; a late major is no longer cut; secret-like titles are not stored as suggestions; the Add guideline button follows the Guardrails switch; the drawer marks the other findings; localized names in the new tip and tour strings.
+- Checks: `npm run typecheck` exit 0; `npm test` exit 0, 1789 passed, 6 skipped (185 files passed, 1 skipped). An independent session checked f814711 and 19b1e92; its finding (a pinned note could be merged away) is fixed in 19b1e92.
+- UNRUN: replaying the report's misjudged cases with a real reviewer (the original diffs are gone); the installed plugin, desktop, compact and phone UI.
 
 ## Links shown as raw Markdown in the sidebar session (card "链接渲染优化") — 2026-12-31
 

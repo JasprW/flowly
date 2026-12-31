@@ -193,6 +193,8 @@ export const reviewItemSchema = z.object({
   /** A command that failed and passed when run again at the same commit (GUARDRAILS-SPEC §6.3 step 1). */
   flaky: z.boolean().optional(),
   also: z.array(reviewFindingSchema).max(autoReviewLimits.findings - 1).optional(),
+  /** A digest of what a guideline or card item asked when it was judged. */
+  def: z.string().max(12).optional(),
 });
 export type ReviewItem = z.infer<typeof reviewItemSchema>;
 /** A failed finding the agent disputed on delivery; kept until the card is Done or Cancelled (GUARDRAILS-SPEC §6.1, B7). */

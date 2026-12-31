@@ -403,7 +403,8 @@ Review {
             severity?: "blocker" | "major" | "minor",            // failed / needs_user（2026-11-26）
             ms?, argv?, exitCode?, timedOut?, tail?, detail?, file?, line?, reason?, disputeReason?,
             also?: [{ state: "failed" | "needs_user", severity?, detail, file?, line? }],  // 同一检查的其他问题，≤5
-            flaky? }],                                        // 命令第一次失败、同一 sha 上重跑通过（§6.3）
+            flaky?,                                           // 命令第一次失败、同一 sha 上重跑通过（§6.3）
+            def? }],                                          // 准则、卡片项：判定时文字的摘要（AUTO-REVIEW-SPEC §3.7）
   model?,
   startedAt, finishedAt? }
 ```
@@ -510,7 +511,7 @@ Fix these, rerun the checks, update the acceptance list and deliver to In review
    - `merges: [{ keep: id, drop: id, why ≤200 }]` ≤5：两条准则或两条备忘讲的是同一件事。daemon 把 `drop` 归档（`"merged"`，`supersededBy: keep`），计数相加，来源合并，范围取并。两个 id 都必须是本项目 active 条目，否则丢弃；`drop` 是置顶备忘时也丢弃（置顶的不会被合并掉）。
    - `agents_md` 建议（已有类别）可以引用准则：30 天 `caught ≥ 5` 的准则说明 agent 一直在犯，光靠评审拦不划算，运行起草一条 AGENTS.md 规则或一个 skill（已有类别）。用户采纳 AGENTS.md 建议（Create card 或复制）后，可以在 Guardrails 页把这条准则归档（`"promoted"`）；问题复发时 §4.3 会把它学回来。
 
-   - `guideline` 建议（2026-12-31，F1）：只在 Guardrails 开着时向模型要。校验：引用的卡里至少两张在近 30 天被内置检查打回过（有 `findings`）；文字与本项目任何状态的准则都不相同（忽略大小写与空白）；不含密钥；每次最多 3 条。它进 Insights 的 Other suggestions（有未处理的准则建议时该组默认展开），按钮是 **Add guideline** 和 Dismiss。用户点 Add guideline 后 daemon 新建 active 准则（`by: "learned"`，范围取引用卡的类型与大小之并，来源为这些卡，不带原话），同文字的 paused / archived 准则改为复活，超过上限照 §3.4 挤出，记 `guardrail_learned`。建议标 accepted，不建卡。
+   - `guideline` 建议（2026-12-31，F1）：只在 Guardrails 开着时向模型要。校验：引用的卡里至少两张在近 30 天被内置检查打回过（有 `findings`）；文字与本项目任何状态的准则都不相同（忽略大小写与空白）；不含密钥；每次最多 3 条。它进 Insights 的 Other suggestions（有未处理的准则建议时该组默认展开），按钮是 **Add guideline** 和 Dismiss。用户点 Add guideline 后 daemon 新建 active 准则（`by: "learned"`，范围取引用卡的类型与大小之并，来源为这些卡，不带原话），已有同文字的准则（任何状态）时不新建：范围扩到引用卡、来源加上引用卡，paused / archived 的改为复活；没有任何变化时不写、不记事件。超过上限照 §3.4 挤出，记 `guardrail_learned`。建议标 accepted，不建卡。
 
    运行不能自行新建准则或命令；命令建议和未经确认的准则一律不生效。
 

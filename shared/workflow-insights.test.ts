@@ -259,6 +259,12 @@ describe("model output", () => {
     );
     expect(out).toHaveLength(MAX_FINDINGS);
   });
+  test("a guideline title that looks like a secret is not stored, since it could never be added", () => {
+    const raw = (title: string) => finding({ target: "guideline", title, cards: ["aaaaaaaa", "bbbbbbbb"] });
+    const cardIds = ["aaaaaaaa-1", "bbbbbbbb-2"];
+    const out = validateFindings([raw("Send token ghp_abcdefghijklmnopqrstuvwxyz0123456789 with every call"), raw("A bug fix adds a regression test")], { cardIds, existing: [], now: 0, guidelines: { cards: cardIds, texts: [] } });
+    expect(out.map((f) => f.title)).toEqual(["A bug fix adds a regression test"]);
+  });
   test("a window with one card accepts findings citing that card", () => {
     const out = validateFindings([finding({ cards: ["aaaaaaaa"] })], { cardIds: ["aaaaaaaa-1"], existing: [], now: 0 });
     expect(out).toHaveLength(1);

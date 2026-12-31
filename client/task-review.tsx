@@ -158,6 +158,12 @@ const ItemRow = memo(function ItemRow({ item }: { item: ReviewItem }) {
           {/* The check's other problems in the same round (AUTO-REVIEW-SPEC §3.6). */}
           {item.also?.map((f, n) => (
             <View key={n} style={{ gap: 2, paddingTop: space[1] }}>
+              {/* Which of them the person must do, and which does not decide. */}
+              {(f.state === "needs_user" || isMinor(f)) && (
+                <Label size={font.sm} muted>
+                  {f.state === "needs_user" ? t("Needs you") : t("Minor")}
+                </Label>
+              )}
               {!!f.file && (
                 <Label size={font.sm} muted mono selectable>
                   {f.line ? `${f.file}:${f.line}` : f.file}

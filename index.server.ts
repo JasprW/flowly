@@ -585,7 +585,7 @@ export default function contribute(host: PluginServerContext) {
       return !!agent && !agent.archivedAt && agent.workspaceId === task.workspaceId;
     },
     send: (message, api) => composer.push(message, api),
-    conversation: (task, api, since) => readConversation(task, api, (agentId) => asyncQuestions.session(agentId), (agentId, callId) => claudeQuestions.answers(agentId, callId), since),
+    conversation: (task, api, since, onUnread) => readConversation(task, api, (agentId) => asyncQuestions.session(agentId), (agentId, callId) => claudeQuestions.answers(agentId, callId), since, onUnread),
     guardrails,
     // A temporary session judges the built-in check, guidelines and card items, hard-deleted after like the summarizer.
     llm: llmReviewer({

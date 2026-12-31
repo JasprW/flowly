@@ -176,7 +176,8 @@ export function parseReviewOutput(text: string | null | undefined, ids: readonly
       const first = out[at]!;
       // A problem replaces a pass or na entry of the same check.
       if (!problem(first)) out[at] = entry;
-      else if ((first.also?.length ?? 0) < autoReviewLimits.findings * 2) first.also = [...(first.also ?? []), entry];
+      // All of them: the judge ranks before it keeps the weightiest, so a late major is not lost.
+      else first.also = [...(first.also ?? []), entry];
     }
   }
   return out;

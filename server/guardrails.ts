@@ -576,10 +576,24 @@ export class GuardrailsService {
     const result = await this.store.update(async (state) => {
       const at = this.iso();
       const found = state.entries.find((e) => e.projectId === input.projectId && e.kind === "guideline" && textKey(e.text) === textKey(text));
-      if (found?.state === "active") return { value: null, changed: false };
       let entry = found;
+      let change: GuardrailChange["change"] | null = found ? null : "guideline";
       if (entry) {
-        setState(entry, "active", "revived", at);
+        // Already there: it must apply to the cards the suggestion came from.
+        for (const t of cards) {
+          const next = widenScope(entry.scope, { type: t.type, size: t.review?.shape?.size });
+          if (next.changed) {
+            entry.scope = next.scope;
+            change = "widened";
+          }
+        }
+        if (entry.state !== "active") {
+          setState(entry, "active", "revived", at);
+          change = "revived";
+        }
+        const added = cards.filter((t) => !entry!.sources.some((s) => s.taskId === t.id)).map((t) => ({ taskId: t.id, at }));
+        if (!change && !added.length) return { value: null, changed: false };
+        entry.sources = [...entry.sources, ...added].slice(-guardrailLimits.sources);
         bump(entry, at);
       } else {
         entry = {
@@ -605,14 +619,15 @@ export class GuardrailsService {
         bump(displaced, at);
         await pruneArchived(this.store.directory, state, input.projectId, at);
       }
-      return { value: { id: entry.id, change: found ? ("revived" as const) : ("guideline" as const), displaced }, changed: true };
+      return { value: { id: entry.id, change, displaced }, changed: true };
     });
     if (!result) return;
     // The week's changes are counted from these events (§7.6).
     const taskId = cards[0]?.id;
-    if (taskId)
+    const change = result.change;
+    if (taskId && change)
       await this.board
-        .mutate((b) => this.board.event(b, { taskId, actor: "system", action: guardrailLearnedAction, note: clip(text, 1000), guardrail: { change: result.change, kind: "guideline", id: result.id } }))
+        .mutate((b) => this.board.event(b, { taskId, actor: "system", action: guardrailLearnedAction, note: clip(text, 1000), guardrail: { change, kind: "guideline", id: result.id } }))
         .catch((e) => logFailure("Flowly guardrail event not recorded:", e));
     if (result.displaced) await this.recordRetired([result.displaced], () => undefined);
   }

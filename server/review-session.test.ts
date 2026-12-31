@@ -206,6 +206,13 @@ test("several entries of one check are kept together; its problems win over a pa
   expect(out).toEqual([{ id: "goal", verdict: "fail", detail: "b", also: [{ id: "goal", verdict: "needs_user", detail: "c" }] }]);
 });
 
+test("a major problem listed after many minor ones is not cut before the judge ranks them (§3.6)", () => {
+  const minor = Array.from({ length: 30 }, (_, n) => ({ id: "goal", verdict: "fail", severity: "minor", detail: `nit ${n}` }));
+  const out = parseReviewOutput(JSON.stringify({ items: [...minor, { id: "goal", verdict: "fail", severity: "major", detail: "The button is missing." }] }), ["goal"]);
+  expect(out[0]!.also).toHaveLength(30);
+  expect(out[0]!.also!.at(-1)).toMatchObject({ severity: "major", detail: "The button is missing." });
+});
+
 test("the prompt asks for every problem at once, hands authorization to the user and marks new requests (§3.6)", () => {
   const prompt = reviewPrompt({ ...base, incremental: true, conversation: ["Old ask", { text: "New ask", fresh: true }] });
   expect(prompt).toContain("Report every blocker and major problem in this one round");

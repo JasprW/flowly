@@ -3,6 +3,7 @@ import { z } from "zod";
 import { firstObject } from "./summary";
 import { dayKey } from "./insights";
 import { outputLanguageRule } from "./ai-language";
+import { containsSecret } from "./memory";
 import type { LocaleCode } from "./i18n";
 
 /**
@@ -798,7 +799,8 @@ export function validateFindings(
       cards = cards.filter((id) => ctx.guidelines?.cards.includes(id));
       const same = (t: string) => t.trim().toLowerCase().replace(/\s+/g, " ") === f.title.trim().toLowerCase().replace(/\s+/g, " ");
       if (cards.length < 2 || ctx.guidelines!.texts.some(same) || out.filter((d) => d.target === "guideline").length >= MAX_GUIDELINES) continue;
-      if (ctx.redact && /<secret>|<cred>/.test(redact(f.title, ctx.redact))) continue;
+      // The same test the confirmation applies, so a suggestion that could never be added is not stored.
+      if (containsSecret(f.title) || (ctx.redact && /<secret>|<cred>/.test(redact(f.title, ctx.redact)))) continue;
     }
     if (!cards.length || cards.length < minCards) continue;
     const draft: FindingDraft = {

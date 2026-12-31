@@ -380,6 +380,10 @@ export async function linkedShape(repos: readonly LinkedRepo[], baseRef?: string
 
 /** What a review was asked about: a changed title or description starts the next one over (§3.6). */
 const briefDigest = (task: Pick<Task, "title" | "description">) => createHash("sha1").update(`${task.title}\n${task.description}`).digest("hex").slice(0, 12);
+/** A plan's result says nothing about its implementation: design deliveries and the rest do not carry over (§3.7). */
+const sameStage = (previous: string, now: string) => (previous === "design") === (now === "design");
+/** What a check asked, to tell an edited guideline from the one that was judged (§3.7). */
+const checkDigest = (text: string) => createHash("sha1").update(text).digest("hex").slice(0, 12);
 /**
  * After a person stepped in, the round is 1 again but the previous result still stands (§3.6), when it judged
  * everything and the card asks for the same thing.
@@ -483,6 +487,8 @@ export async function readConversation(
   questions: (agentId: string) => SessionQuestions = () => ({ answered: [], known: () => false }),
   claude?: (agentId: string, callId: string) => ReturnType<ExactAnswers>,
   since?: string,
+  /** A session's messages could not be read: the result is not the whole conversation. */
+  onUnread?: () => void,
 ): Promise<ConversationEntry[] | null> {
   let ids: string[];
   try {
@@ -495,6 +501,7 @@ export async function readConversation(
   for (const id of ids) {
     const handle = paseo.agents.ref(id);
     const res = await handle.timeline.refetch({ direction: "tail", limit: conversationLimits.perSession, projection: "projected" }).catch(() => null);
+    if (!res) onUnread?.();
     const entries = ((res?.entries || []) as TimelineEntry[]).filter((e) => e.item);
     const asked = questions(id);
     // Pairing a Codex answers message needs every question call of the session; read back to its start only then.
@@ -781,8 +788,8 @@ export type AutoReviewDeps = {
   /** The project's guardrails; absent: only the built-in check runs. */
   guardrails?: ReviewGuardrails;
   /** The user's messages in the card's sessions (§4.2), for the built-in check; null when unreadable. */
-  /** `since`: the previous review's end; what was said after it is marked as new (§3.6). */
-  conversation?: (task: Task, paseo: PaseoApi, since?: string) => Promise<ConversationEntry[] | null>;
+  /** `since`: the previous review's start; what was said after it is marked as new (§3.6). */
+  conversation?: (task: Task, paseo: PaseoApi, since?: string, onUnread?: () => void) => Promise<ConversationEntry[] | null>;
   /** The diff the review session reads; `reviewDiff` by default. */
   diff?: (directory: string, since?: string, baseRef?: string) => Promise<string>;
   /** The delivery's shape; `reviewShape` by default. */
@@ -1265,7 +1272,7 @@ export class AutoReviewService {
           ...(run.timedOut ? { reason: `Timed out after ${timeout / 1000} s.` } : {}),
         });
       }
-      await this.judge(delivery, startedAt, baseRef === task.baseRef ? task : { ...task, baseRef }, !manual && started.previous && started.previous.worktree === delivery.worktree && (started.round > 1 || carries(started.previous, briefDigest(task))) ? started.previous : undefined, guard, where, linked, measured?.paths ?? new Set(), paseo, signal, previousFiles);
+      await this.judge(delivery, startedAt, baseRef === task.baseRef ? task : { ...task, baseRef }, !manual && started.previous && started.previous.worktree === delivery.worktree && sameStage(started.previous.trigger.from, delivery.from) && (started.round > 1 || carries(started.previous, briefDigest(task))) ? started.previous : undefined, guard, where, linked, measured?.paths ?? new Set(), paseo, signal, previousFiles);
       if (signal.aborted) return;
     }
     const after = await measure();
@@ -1359,10 +1366,13 @@ export class AutoReviewService {
     await this.updateItems(delivery.taskId, startedAt, ids, { state: "running" });
     const board = await this.store.read();
     const deliveryEvent = board.events.find((e) => e.id === delivery.eventId);
-    const before = new Map((previous?.items || []).map((i) => [i.id, i]));
     const incremental = !!previous?.fingerprint.sha;
     const text = (i: ReviewItem) =>
       i.kind === "goal" ? goalPrompt : i.kind === "guideline" ? [guard?.guidelines.find((g) => g.id === i.id)?.text ?? i.name, guard?.guidelines.find((g) => g.id === i.id)?.body].filter(Boolean).join("\n") : i.name;
+    // The built-in check's words are Flowly's own, so only guidelines and card items can be edited under a result.
+    const defs = new Map(judged.filter((i) => i.kind !== "goal").map((i) => [i.id, checkDigest(text(i))]));
+    const before = new Map((previous?.items || []).filter((i) => !i.def || !defs.has(i.id) || i.def === defs.get(i.id)).map((i) => [i.id, i]));
+    let partlyRead = false;
     const input: LlmReviewInput = {
       task: {
         id: task.id,
@@ -1385,7 +1395,7 @@ export class AutoReviewService {
           ...(dispute ? { dispute: { reason: dispute.reason, round: dispute.round, ...(dispute.finding ? { finding: dispute.finding } : {}) } } : {}),
         };
       }),
-      ...(ids.includes(GOAL_ID) ? { conversation: this.deps.conversation ? await this.deps.conversation(task, paseo, previous?.finishedAt).catch(() => null) : null } : {}),
+      ...(ids.includes(GOAL_ID) ? { conversation: this.deps.conversation ? await this.deps.conversation(task, paseo, previous?.startedAt, () => (partlyRead = true)).catch(() => null) : null } : {}),
       ...(where.worktree ? {} : { shared: true }),
       acceptance: board.workpads.find((w) => w.taskId === task.id)?.acceptance ?? [],
       deliveryNote: deliveryEvent?.note ?? "",
@@ -1409,7 +1419,7 @@ export class AutoReviewService {
     // What the user asked after the previous review (§3.6): the built-in check judges it in full. A conversation that
     // cannot be read after a person stepped in may hold such a request.
     const freshWords = (input.conversation ?? []).filter(isFresh).map(userWords);
-    const unread = !!previous && now.round === 1 && input.conversation === null;
+    const unread = !!previous && now.round === 1 && (input.conversation === null || partlyRead);
     const askedSince = freshWords.length > 0 || unread;
     // Rework round (§3.6): what this round changed, for the reviewer and the regression backstop.
     const changedNow = new Set<string>();
@@ -1469,6 +1479,7 @@ export class AutoReviewService {
         items: t.review.items.map((r) => {
           if (!ids.includes(r.id)) return r;
           const v = verdicts.get(r.id);
+          if (!v && defs.has(r.id)) r = { ...r, def: defs.get(r.id) };
           const prior = incremental ? before.get(r.id) : undefined;
           // The user asked for something after the previous review: the built-in check cannot keep its old result.
           const asked = r.id === GOAL_ID && askedSince;
@@ -1560,6 +1571,7 @@ export class AutoReviewService {
           const { reason: _old, severity: _oldSeverity, also: _oldAlso, ...base } = r;
           return {
             ...base,
+            ...(defs.has(r.id) ? { def: defs.get(r.id) } : {}),
             ...(r.reason === demotedReason ? { reason: r.reason } : {}),
             gating,
             state,

@@ -612,6 +612,27 @@ test("a guideline is suggested from review findings on two cards and checked onl
   expect((await x.service.view("p")).findings[0]).toMatchObject({ status: "accepted" });
 });
 
+test("adding a suggestion whose guideline already exists widens it to the cards it came from (§7.3)", async () => {
+  const x = await withGuardrails();
+  await x.board.mutate((b) => {
+    for (const id of ["aaaaaaaa-1", "bbbbbbbb-2"]) b.tasks.find((t) => t.id === id)!.type = "bugfix";
+  });
+  const sent = (taskId: string) => ({ id: `rv${taskId}`, taskId, at: new Date(NOW - 3_600_000).toISOString(), actor: "system", action: "review_finished", results: [{ id: "goal", state: "failed", kind: "goal", findings: ["No test for the fix."] }] });
+  await x.board.flow!.append([sent("aaaaaaaa-1"), sent("bbbbbbbb-2")] as never, await x.board.read());
+  await x.log.append("p", records(6, 3));
+  x.replies.push(JSON.stringify({ findings: [{ target: "guideline", title: "A bug fix adds a regression test", evidence: "both", proposal: "p", benefit: "", confidence: "high", cards: ["aaaaaaaa", "bbbbbbbb"] }], noise: "", verdict: "ok" }));
+  x.service.run("p", x.paseo, true);
+  await settle(x.service);
+  const view = await x.service.view("p");
+  // Added by hand or learned earlier with a narrower scope, and archived since.
+  await x.seed([g("11111111-same", { text: "a bug fix adds a regression test", scope: { types: ["feature"], sizes: "all" }, state: "archived" })]);
+  await x.service.addGuideline({ projectId: "p", findingId: view.findings[0]!.id, expectedRevision: view.revision });
+  const entries = (await x.guardrails.store.read()).entries.filter((e) => e.kind === "guideline");
+  expect(entries).toHaveLength(1);
+  expect(entries[0]).toMatchObject({ id: "11111111-same", state: "active", scope: { types: ["feature", "bugfix"] } });
+  expect(entries[0]!.sources.map((s) => s.taskId)).toEqual(expect.arrayContaining(["aaaaaaaa-1", "bbbbbbbb-2"]));
+});
+
 test("weekly step 1: retirement over every entry, and a guideline caught 5+ times in 30 days is marked for an AGENTS.md rule", async () => {
   const x = await withGuardrails();
   const old = new Date(NOW - 100 * day).toISOString();

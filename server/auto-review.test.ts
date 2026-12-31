@@ -104,7 +104,7 @@ async function setup(
     lanes?: Lane[];
     exits?: Record<string, number | "spawn" | "timeout">;
     llm?: LlmReview;
-    conversation?: (task?: unknown, paseo?: unknown, since?: string) => Promise<ConversationEntry[] | null>;
+    conversation?: (task?: unknown, paseo?: unknown, since?: string, onUnread?: () => void) => Promise<ConversationEntry[] | null>;
     entries?: GuardrailEntry[];
     items?: CardItem[];
     shape?: ChangeShape;
@@ -1069,6 +1069,7 @@ test("after a person's message the previous result stands, and what they newly a
   });
   const goal = async () => (await card(x)).review!.items.find((i) => i.id === "goal")!;
   await x.deliver("development");
+  const startedAt = (await card(x)).review!.startedAt;
   const person = async () => {
     await x.turnStarted();
     await x.turnEnded(true);
@@ -1078,7 +1079,8 @@ test("after a person's message the previous result stands, and what they newly a
   await person();
   verdicts = [{ id: "goal", verdict: "fail", severity: "major", detail: "The label is terse.", file: "src/a.ts" }];
   await x.deliver("development");
-  expect(since[1]).toBeTruthy();
+  // Everything said after the previous review started is new: a message sent while it ran is not missed.
+  expect(since[1]).toBe(startedAt);
   expect(inputs[1]).toMatchObject({ incremental: true, checks: [{ id: "goal", verdict: "optional" }] });
   expect(await goal()).toMatchObject({ state: "failed", severity: "minor" });
 
@@ -1109,6 +1111,64 @@ test("a changed title or description starts the next review over (§3.6)", async
   });
   await x.deliver("development");
   expect(inputs[1]!.incremental).toBeUndefined();
+});
+
+test("a plan's passed result does not carry into the implementation delivery (§3.7)", async () => {
+  const inputs: LlmReviewInput[] = [];
+  const x = await setup({ llm: async (input) => (inputs.push(input), { model: "m", verdicts: [{ id: "goal", verdict: "pass", detail: "ok" }] }) });
+  await x.deliver("design");
+  expect((await card(x)).review).toMatchObject({ state: "passed" });
+  await x.turnStarted();
+  await x.turnEnded(true);
+  await x.deliver("development");
+  expect(inputs[1]!.incremental).toBeUndefined();
+  expect(inputs[1]!.checks.map((c) => [c.id, c.previous])).toEqual([["goal", undefined]]);
+});
+
+test("a conversation read only in part after a person stepped in does not demote or keep the old result (§3.7)", async () => {
+  let partial = false;
+  let verdicts: LlmVerdict[] = [{ id: "goal", verdict: "pass", detail: "ok" }];
+  const inputs: LlmReviewInput[] = [];
+  const x = await setup({
+    llm: async (input) => (inputs.push(input), { model: "m", verdicts }),
+    conversation: async (_task, _paseo, _since, onUnread) => {
+      if (partial) onUnread?.();
+      return ["Add a login button."];
+    },
+  });
+  await x.deliver("development");
+  await x.turnStarted();
+  await x.turnEnded(true);
+  partial = true;
+  verdicts = [{ id: "goal", verdict: "fail", severity: "major", detail: "The name is not remembered.", file: "src/a.ts" }];
+  await x.deliver("development");
+  expect(inputs[1]!.checks).toMatchObject([{ id: "goal", verdict: "required" }]);
+  expect((await card(x)).review!.items.find((i) => i.id === "goal")).toMatchObject({ state: "failed", severity: "major" });
+});
+
+test("a guideline edited since the previous review is judged again instead of keeping its pass (§3.7)", async () => {
+  const inputs: LlmReviewInput[] = [];
+  let omit = false;
+  const x = await setup({
+    entries: [guideline("g1", "i18n everywhere")],
+    llm: async (input) => (inputs.push(input), { model: "m", verdicts: omit ? [] : [{ id: "goal", verdict: "pass", detail: "ok" }, { id: "g1", verdict: "pass", detail: "ok" }] }),
+    conversation: async () => ["Add a login button."],
+  });
+  await x.deliver("development");
+  await x.turnStarted();
+  await x.turnEnded(true);
+  await x.guardrails.store.update((state) => {
+    state.entries.find((e) => e.id === "g1")!.text = "i18n everywhere, tour copy too";
+    return { value: undefined, changed: true };
+  });
+  omit = true;
+  await x.deliver("development");
+  const g1 = inputs[1]!.checks.find((c) => c.id === "g1")!;
+  expect(g1.verdict).toBe("required");
+  expect(g1.previous).toBeUndefined();
+  const items = (await card(x)).review!.items;
+  expect(items.find((i) => i.id === "goal")).toMatchObject({ state: "passed" });
+  expect(items.find((i) => i.id === "g1")).toMatchObject({ state: "unavailable" });
 });
 
 test("round 2 reads only the changes since the previous delivery and keeps what passed before (§6.3)", async () => {
