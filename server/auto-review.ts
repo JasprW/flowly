@@ -87,6 +87,7 @@ export type DeliveredReview = {
   worktree?: string;
 };
 
+export type EarlierFinding = { state: string; severity?: string; detail?: string; file?: string; line?: number };
 /** One check the review session judges (GUARDRAILS-SPEC §6.3): the built-in goal, a guideline or a card item. */
 export type JudgedCheck = {
   id: string;
@@ -95,8 +96,8 @@ export type JudgedCheck = {
   text: string;
   /** The user's own words it came from. */
   quote?: string;
-  /** Round ≥ 2: its result in the previous round. */
-  previous?: { state: string; severity?: string; detail?: string };
+  /** Round ≥ 2: its result in the previous round, with every other finding it had. */
+  previous?: EarlierFinding & { also?: EarlierFinding[] };
   /** Round ≥ 2, set by the daemon (§3.6): whether the reviewer must judge it or may leave it out, its previous result staying. */
   verdict?: "required" | "optional";
   /** The agent disputed an earlier finding of this check (§6.3 step 2, E1): judge it, but not on that finding again without new evidence. */
@@ -380,6 +381,14 @@ export async function linkedShape(repos: readonly LinkedRepo[], baseRef?: string
 
 /** What a review was asked about: a changed title or description starts the next one over (§3.6). */
 const briefDigest = (task: Pick<Task, "title" | "description">) => createHash("sha1").update(`${task.title}\n${task.description}`).digest("hex").slice(0, 12);
+/** One finding of the previous round as the reviewer reads it. */
+const earlierFinding = (f: Pick<ReviewItem, "state" | "severity" | "detail" | "file" | "line">) => ({
+  state: f.state,
+  ...(f.severity ? { severity: f.severity } : {}),
+  ...(f.detail ? { detail: f.detail } : {}),
+  ...(f.file ? { file: f.file } : {}),
+  ...(f.line ? { line: f.line } : {}),
+});
 /** A rework round keeps the previous result unless the card asks for something else; a result without the digest counts as the same (§3.7). */
 const sameBrief = (previous: Pick<NonNullable<Task["review"]>, "fingerprint">, brief: string) => !previous.fingerprint.brief || previous.fingerprint.brief === brief;
 /** A plan's result says nothing about its implementation: design deliveries and the rest do not carry over (§3.7). */
@@ -1409,7 +1418,7 @@ export class AutoReviewService {
           kind: i.kind as JudgedCheck["kind"],
           text: text(i),
           ...(quote ? { quote } : {}),
-          ...(prior ? { previous: { state: prior.state, ...(prior.severity ? { severity: prior.severity } : {}), ...(prior.detail ? { detail: prior.detail } : {}) } } : {}),
+          ...(prior ? { previous: { ...earlierFinding(prior), ...(prior.also?.length ? { also: prior.also.map(earlierFinding) } : {}) } } : {}),
           ...(dispute ? { dispute: { reason: dispute.reason, round: dispute.round, ...(dispute.finding ? { finding: dispute.finding } : {}) } } : {}),
         };
       }),
@@ -1573,13 +1582,15 @@ export class AutoReviewService {
             return (x.state === "needs_user" ? 2 : 0) + (x.severity === "blocker" ? 0 : 1);
           };
           const [head, ...rest] = [v, ...(v.also ?? []).map(withPath)].map(assess).sort((x, y) => rank(x) - rank(y));
+          // Every decisive one is kept; the minor ones only fill up to the usual number.
+          const room = Math.min(autoReviewLimits.also, Math.max(rest.filter((x) => (x.state === "failed" || x.state === "needs_user") && x.severity !== "minor").length, autoReviewLimits.findings - 1));
           const also = rest
             .flatMap(({ v: f, state, severity }) =>
               state === "failed" || state === "needs_user"
                 ? [{ state, ...(severity ? { severity } : {}), detail: f.detail.slice(0, autoReviewLimits.detail), ...(f.file ? { file: f.file.slice(0, 300) } : {}), ...(f.line ? { line: f.line } : {}) }]
                 : [],
             )
-            .slice(0, autoReviewLimits.findings - 1);
+            .slice(0, room);
           let { why } = head!;
           const { state, severity } = head!;
           const found = head!.v;
@@ -1679,7 +1690,7 @@ export class AutoReviewService {
         note,
         results: r.items.map((x) => {
           // What the built-in check sent the card back for, so the weekly run can see it recur (GUARDRAILS-SPEC §7.3).
-          const findings = x.kind === "goal" && x.state === "failed" ? findingsOf(x).filter((f) => f.state === "failed" && !isMinor(f)).map(demotionFinding).filter((f) => !hasSecret(f)) : [];
+          const findings = x.kind === "goal" && x.state === "failed" ? findingsOf(x).filter((f) => f.state === "failed" && !isMinor(f)).map(demotionFinding).filter((f) => !hasSecret(f)).slice(0, autoReviewLimits.findings) : [];
           return { id: x.id, state: x.state, kind: x.kind, ...(x.gating ? {} : { gating: false as const }), ...((x.state === "failed" || x.state === "needs_user") && isMinor(x) ? { severity: "minor" as const } : {}), ...(findings.length ? { findings } : {}) };
         }),
       });

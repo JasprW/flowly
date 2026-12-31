@@ -6,6 +6,16 @@
 
 # Implementation progress
 
+## Auto review rework: earlier findings, long turns, weekly merges (card "auto review结果流程分析") — 2026-12-31
+
+- The auto review of the merged change found five defects; all held. Contracts: AUTO-REVIEW-SPEC §3.7, GUARDRAILS-SPEC §6.4, §7.3.
+- A rework round's reviewer saw only the first finding of each check; it now gets all of them. Decisive findings are no longer cut at six. The compact `flowly_get_task.review` dropped the other findings (found on the way); it keeps them.
+- A turn longer than 200 timeline entries lost its opening message and was read as not the person's; it is read back to its start.
+- The weekly run merged on the model's word from note titles alone. It now reads note bodies, and the daemon merges only entries with the same wording (case, spacing and sentence punctuation aside), so reworded duplicates stay as two entries.
+- The second auto review passed with four minor findings, all fixed: a failed read of an older timeline page dropped what was already read (the SDK throws); a word-overlap threshold would merge rules that differ only in "Always"/"Never"; a merge test put its case past the five a run takes; a card total in the report.
+- Still wrong on this machine: the note merged by mistake is archived until the user restores it.
+- Checks: `npm run typecheck` exit 0; `npm test` exit 0, 1797 passed, 6 skipped (185 files passed, 1 skipped). UNRUN: the installed plugin.
+
 ## Auto review rejections: wake-up turns, review strictness, guideline suggestions (card "auto review结果流程分析") — 2026-12-31
 
 - Analysis: `docs/verification/auto-review-rejections-2026-12-31/REPORT.md` (local, not committed: it draws on other projects' data). Contracts: AUTO-REVIEW-SPEC §3.7, GUARDRAILS-SPEC §0.5, §4, §6, §7.3.
@@ -19,7 +29,11 @@
 - PR #153 second review (2 findings, fixed): what was said since the previous review is read back past the 200-entry tail; a blocker that needs the user ranks above a major one. Third: a title or description edited during rework now starts a full review. Fourth: a minor check is left out only when none of its findings is in a changed file.
 - Known, not fixed: results written before `items[].def` carry once even if their guideline was edited in between (first review after upgrade only).
 - Checks: `npm run typecheck` exit 0; `npm test` exit 0, 1792 passed, 6 skipped (185 files passed, 1 skipped). An independent session checked f814711, 19b1e92 and c32b18a; its finding on the first (a pinned note could be merged away) is fixed in 19b1e92.
-- UNRUN: replaying the report's misjudged cases with a real reviewer (the original diffs are gone); the installed plugin, desktop, compact and phone UI.
+- Merged as 5ff9f0e (PR #153). CodeRabbit did not review the last commit (rate limited); the user chose to merge since the last findings were minor. e7004da and later were not checked by the independent session.
+- Installed plugin, same day: start removed 204 machine-written clues and closed 2 card items, backup in `removed/`. One manual weekly run: 7 suggestions, no guideline suggestion (no review before this change recorded `findings`).
+- Failed: that run merged a note into an unrelated one (two ids that look alike). §7.3 says merged entries say the same thing; the daemon only checks that both ids exist and are the same kind.
+- Backfill of `findings` (researched, not built): 175 of the last 30 days' 182 failed built-in checks still have their rework message in a session timeline; the flow log is append-only, so it needs a side file the weekly run reads.
+- UNRUN: replaying the report's misjudged cases with a real reviewer (the original diffs are gone); desktop, compact and phone UI.
 
 ## Links shown as raw Markdown in the sidebar session (card "链接渲染优化") — 2026-12-31
 

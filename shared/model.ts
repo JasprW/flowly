@@ -99,6 +99,8 @@ export type Lane = z.infer<typeof laneSchema>;
 /** A project's automatic review of agent deliveries (AUTO-REVIEW-SPEC, GUARDRAILS-SPEC §8). */
 export const autoReviewLimits = {
   name: 80, args: 30, arg: 500, tail: 4096, reason: 500, maxRounds: 5, detail: 600, findings: 6,
+  /** Other findings kept on one check: every decisive one is kept, `findings` only bounds the minor ones. */
+  also: 50,
 } as const;
 const reviewMaxRounds = z.number().int().min(0).max(autoReviewLimits.maxRounds);
 /** What a project-settings save sends (GUARDRAILS-SPEC §8): the switch and the rework rounds. */
@@ -192,7 +194,7 @@ export const reviewItemSchema = z.object({
   disputeReason: z.string().max(300).optional(),
   /** A command that failed and passed when run again at the same commit (GUARDRAILS-SPEC §6.3 step 1). */
   flaky: z.boolean().optional(),
-  also: z.array(reviewFindingSchema).max(autoReviewLimits.findings - 1).optional(),
+  also: z.array(reviewFindingSchema).max(autoReviewLimits.also).optional(),
   /** A digest of what a guideline or card item asked when it was judged. */
   def: z.string().max(12).optional(),
 });

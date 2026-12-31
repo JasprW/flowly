@@ -6,7 +6,7 @@ import { GOAL_ID, conversationLine, freshMark, isFresh } from "../shared/auto-re
 import { daemonRemoveAgent, type RemoveAgent } from "./summarizer-remove";
 import { runSummaryModels } from "./summary-models";
 import { logFailure } from "./error-report";
-import type { LlmReview, LlmReviewInput, LlmVerdict } from "./auto-review";
+import type { EarlierFinding, LlmReview, LlmReviewInput, LlmVerdict } from "./auto-review";
 import { taskMetadata } from "./session-metadata";
 
 /**
@@ -43,6 +43,10 @@ export const reviewOutputSchema = {
 const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
 const kindLabel = { goal: "built-in check", guideline: "project guideline", item: "this card's own item" } as const;
 
+/** One finding of the previous round on one line. */
+const earlierLine = (f: EarlierFinding) =>
+  `${f.state}${f.severity ? ` (${f.severity})` : ""}${f.detail ? ` — ${f.detail.replace(/\s+/g, " ")}` : ""}${f.file ? ` [${f.file}${f.line ? `:${f.line}` : ""}]` : ""}`;
+
 export function reviewPrompt(input: LlmReviewInput): string {
   const acceptance = input.acceptance.length ? input.acceptance.map((a) => `- [${a.done ? "x" : " "}] ${a.text}`).join("\n") : "(none)";
   return [
@@ -78,7 +82,7 @@ export function reviewPrompt(input: LlmReviewInput): string {
     // §6.3: from round 2 only the changes since the previous delivery are shown.
     ...(input.incremental
       ? [
-          "This card was reviewed before: the diff holds only what changed since the previous delivery, and each check shows its previous result. Re-check only the checks that did not pass last time (a previous minor result counts as passed), and look only for regressions these changes introduced. A check that still fails as it did last time keeps its severity; only a new problem that these changes did not cause may be at most minor. Each check below says whether its verdict is required or may be left out: a check marked \"may be left out\" needs no verdict unless you find a regression in it (its previous result stays otherwise); every check marked \"required\" needs one.",
+          "This card was reviewed before: the diff holds only what changed since the previous delivery, and each check shows its previous result. Re-check only the checks that did not pass last time (a previous minor result counts as passed), and look only for regressions these changes introduced. A check that still fails as it did last time keeps its severity; only a new problem that these changes did not cause may be at most minor. A check may list several previous findings: re-check each one and report every one that still holds, one entry each. Each check below says whether its verdict is required or may be left out: a check marked \"may be left out\" needs no verdict unless you find a regression in it (its previous result stays otherwise); every check marked \"required\" needs one.",
           ...(input.conversation?.some(isFresh)
             ? [`The user wrote the messages marked ${freshMark} after that review: judge in full what they ask for, and quote their words in any finding about it.`]
             : []),
@@ -123,7 +127,7 @@ export function reviewPrompt(input: LlmReviewInput): string {
           `  check: ${c.text.replace(/\n/g, " ")}`,
           ...(c.quote ? [`  user's words: ${c.quote.replace(/\s+/g, " ")}`] : []),
           ...(c.verdict ? [`  verdict: ${c.verdict === "required" ? "required" : "may be left out"}`] : []),
-          ...(c.previous ? [`  previous result: ${c.previous.state}${c.previous.severity ? ` (${c.previous.severity})` : ""}${c.previous.detail ? ` — ${c.previous.detail.replace(/\s+/g, " ")}` : ""}`] : []),
+          ...(c.previous ? [`  previous result: ${earlierLine(c.previous)}`, ...(c.previous.also ?? []).map((f) => `  previous result also: ${earlierLine(f)}`)] : []),
           ...(c.dispute
             ? [
                 `  disputed: the round ${c.dispute.round} finding was ${c.dispute.finding ? `"${c.dispute.finding.replace(/\s+/g, " ")}"` : "not kept"}`,

@@ -402,7 +402,7 @@ Review {
             state: "queued" | "running" | "passed" | "failed" | "na" | "needs_user" | "disputed" | "skipped" | "unavailable",
             severity?: "blocker" | "major" | "minor",            // failed / needs_user（2026-11-26）
             ms?, argv?, exitCode?, timedOut?, tail?, detail?, file?, line?, reason?, disputeReason?,
-            also?: [{ state: "failed" | "needs_user", severity?, detail, file?, line? }],  // 同一检查的其他问题，≤5
+            also?: [{ state: "failed" | "needs_user", severity?, detail, file?, line? }],  // 同一检查的其他问题：决定性的全部，minor 补到 5（上限 50，AUTO-REVIEW-SPEC §3.7）
             flaky?,                                           // 命令第一次失败、同一 sha 上重跑通过（§6.3）
             def? }],                                          // 准则、卡片项：判定时文字的摘要（AUTO-REVIEW-SPEC §3.7）
   model?,
@@ -508,7 +508,7 @@ Fix these, rerun the checks, update the acceptance list and deliver to In review
    - 例外：关闭了卡片总结的项目，用近 7 天的 `feedback` 线索做一次补学。把这些线索当返工回合，走 §4.2 的归纳，用 Summary model 一次处理最多 30 条；这是本步唯一的模型调用，开着卡片总结的项目没有它。
 2. **素材**：在 INSIGHTS-REDESIGN-SPEC §3.2 之外加一节 `Guardrails`：每条准则的文字、范围、计数、来源卡；近 30 天每张卡的评审结果摘要；`open` 的专属项；内置检查打回的意见（`## Review findings`，新的在前，≤60 行，2026-12-31）。
 3. **模型输出**新增三类，校验后由 daemon 处理：
-   - `merges: [{ keep: id, drop: id, why ≤200 }]` ≤5：两条准则或两条备忘讲的是同一件事。daemon 把 `drop` 归档（`"merged"`，`supersededBy: keep`），计数相加，来源合并，范围取并。两个 id 都必须是本项目 active 条目，否则丢弃；`drop` 是置顶备忘时也丢弃（置顶的不会被合并掉）。
+   - `merges: [{ keep: id, drop: id, why ≤200 }]` ≤5：两条准则或两条备忘讲的是同一件事。素材里每条备忘带标题和正文（正文最多 1000 字符），提示要求两条都读全、拿不准就两条都留。模型给的 id 可能张冠李戴（2026-12-31 装机运行把一条弹窗卡死的备忘并进了权限请求的备忘），所以 daemon 只合并**措辞相同**的两条：标题加正文在忽略大小写、空白和句读（中文标点，以及后面是空白或结尾的 `, . ; : ! ?`）后完全一致，否则丢弃。不按词重合度放行：只差一个词（Always 与 Never）或一个符号，意思就可能相反。代价：换了说法的重复不再自动合并，两条都留着。通过后 daemon 把 `drop` 归档（`"merged"`，`supersededBy: keep`），计数相加，来源合并，范围取并。两个 id 都必须是本项目 active 条目，否则丢弃；`drop` 是置顶备忘时也丢弃（置顶的不会被合并掉）。
    - `agents_md` 建议（已有类别）可以引用准则：30 天 `caught ≥ 5` 的准则说明 agent 一直在犯，光靠评审拦不划算，运行起草一条 AGENTS.md 规则或一个 skill（已有类别）。用户采纳 AGENTS.md 建议（Create card 或复制）后，可以在 Guardrails 页把这条准则归档（`"promoted"`）；问题复发时 §4.3 会把它学回来。
 
    - `guideline` 建议（2026-12-31，F1）：只在 Guardrails 开着时向模型要。校验：引用的卡里至少两张在近 30 天被内置检查打回过（有 `findings`）；文字与本项目任何状态的准则都不相同（忽略大小写与空白）；不含密钥；每次最多 3 条。它进 Insights 的 Other suggestions（有未处理的准则建议时该组默认展开），按钮是 **Add guideline** 和 Dismiss。用户点 Add guideline 后 daemon 新建 active 准则（`by: "learned"`，范围取引用卡的类型与大小之并，来源为这些卡，不带原话），已有同文字的准则（任何状态）时不新建：范围扩到引用卡、来源加上引用卡，paused / archived 的改为复活；没有任何变化时不写、不记事件。超过上限照 §3.4 挤出，记 `guardrail_learned`。建议标 accepted，不建卡。
